@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>M3 — two frozen Gemmas, one shared state</title>
+<meta name="claude:search" content="An animated 2D architecture diagram of the M3 shared-state model. Two frozen Gemma 3 270M agents stand on the left and right, and three fixed-size shared boards sit in the middle; dotted write streams with gates flow into the boards, and funnels carry each teammate's writes back into the other agent's hidden state. A light, editorial explainer figure in orange, teal and indigo.">
+<style>
+  html, body { margin: 0; height: 100%; background: #f7f5f0; }
+  body { display: grid; place-items: center; overflow: hidden; }
+  svg { width: 100vw; height: 100vh; display: block; }
+  .serif { font-family: "Iowan Old Style", "Source Serif Pro", "Source Serif 4", Georgia, serif; }
+  .sans { font-family: -apple-system, BlinkMacSystemFont, "Inter", "Helvetica Neue", Arial, sans-serif; }
+  .mono { font-family: "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace; }
+  @media (prefers-reduced-motion: reduce) { .note-motion { display: none; } }
+</style>
+</head>
+<body>
+<svg id="fig" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet" role="img"
+     aria-label="Diagram of the M3 architecture: two frozen Gemma 3 270M agents on the left and right, a shared state of three fixed-size boards in the middle. Each agent writes keys and values from layers 0, 7 and 14 through a gate into the boards, and reads its teammate's writes back through funnels that add straight into its hidden state before layers 0, 7, 14 and the word head."></svg>
+<script>
+// Facts: docs/diagrams/HOW-IT-WORKS.html and docs/results/. No other numbers.
+const T = 8;                         // loop period in seconds; every motion is periodic in T
+const C = { A: '#e2652c', B: '#14877d', board: '#5a48d0', ink: '#1b1d22', muted: '#6b7180',
+            line: '#c5cede', bar: '#eaeef6', barEdge: '#bcc7db', bg: '#f7f5f0' };
+const DEPTHS = [0, 7, 14];
+const DEPTH_NAME = { 0: 'wording', 7: 'phrases', 14: 'whole passage' };
+const NS = 'http://www.w3.org/2000/svg';
+const svg = document.getElementById('fig');
+
+function el(tag, attrs = {}, parent = svg, text) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text !== undefined) e.textContent = text;
+  parent.appendChild(e);
+  return e;
+}
+const frac = x => x - Math.floor(x);
+const lerp = (a, b, f) => a + (b - a) * f;
+const smooth = (a, b, x) => { const u = Math.min(1, Math.max(0, (x - a) / (b - a))); return u * u * (3 - 2 * u); };
+function bez(P, u) {           // cubic bezier, P = [[x,y] x4]
+  const v = 1 - u;
+  return [v*v*v*P[0][0] + 3*v*v*u*P[1][0] + 3*v*u*u*P[2][0] + u*u*u*P[3][0],
+          v*v*v*P[0][1] + 3*v*v*u*P[1][1] + 3*v*u*u*P[2][1] + u*u*u*P[3][1]];
+}
+const bezD = P => `M${P[0]} C${P[1]} ${P[2]} ${P[3]}`;
+function hexMix(a, b, f) {
+  const p = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+  const [x, y] = [p(a), p(b)];
+  return `rgb(${x.map((v, i) => Math.round(lerp(v, y[i], f))).join(',')})`;
+}
+// seeded random so every load draws the same board
+let seed = 7;
+const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+
+// ---------- vertical layout, bottom-up, shared by both agents ----------
+const Y = { bars: [], land: {} };
+{
+  let y = 862;
+  Y.input = 870;                                   // text box: the words the agent reads
+  for (let k = 0; k < 18; k++) {
+    if (DEPTHS.includes(k)) { Y.land[k] = y - 11; y -= 24; }
+    Y.bars[k] = y - 17; y -= 22;
+  }
+  Y.norm = y - 15; y -= 21;
+  Y.land.post = y - 11; y -= 24;
+  Y.out = 254;                                     // next-word box: what the model predicts
+}
+const yTop = Y.out + 92, yBot = Y.input;
+// Illustrative join example (STORY beat 1): A reads the note, B reads the bios and must name the signer's birthplace.
+const TEXT = {
+  A: { words: ['Note:', 'Sam', 'Hale', 'signed', 'the'], next: [['ledger', 0.8], ['form', 0.14], ['book', 0.06]] },
+  B: { words: ['Lena', 'Ortiz:', 'Lyon.', 'Sam', 'Hale:', 'Tilburg.', 'The', 'signer', 'was', 'born', 'in'],
+       next: [['Tilburg', 0.82], ['Lyon', 0.12], ['the', 0.04]] },
+};
+
+// ---------- defs ----------
+const defs = el('defs');
+for (const s of ['A', 'B']) {
+  const peer = s === 'A' ? 'B' : 'A';
+  const g = el('linearGradient', { id: `fun${s}`, x1: s === 'A' ? 1 : 0, x2: s === 'A' ? 0 : 1, y1: 0, y2: 0 }, defs);
+  el('stop', { offset: 0, 'stop-color': C[peer], 'stop-opacity': 0.05 }, g);
+  el('stop', { offset: 1, 'stop-color': C[peer], 'stop-opacity': 0.32 }, g);
+}
+const sh = el('filter', { id: 'shadow', x: -0.1, y: -0.1, width: 1.2, height: 1.3 }, defs);
+el('feDropShadow', { dx: 0, dy: 6, stdDeviation: 10, 'flood-color': '#2a3550', 'flood-opacity': 0.08 }, sh);
+const glow = el('filter', { id: 'glow', x: -1, y: -1, width: 3, height: 3 }, defs);
+el('feGaussianBlur', { stdDeviation: 4 }, glow);
+
+// ---------- title ----------
+el('text', { x: 80, y: 62, class: 'mono', 'font-size': 15, 'letter-spacing': 2.5, fill: C.board, 'font-weight': 600 }, svg, 'M3 · SHARED STATE ARCHITECTURE');
+el('text', { x: 78, y: 116, class: 'serif', 'font-size': 52, fill: C.ink }, svg, 'Two frozen Gemmas, one shared state');
+{
+  const t = el('text', { x: 80, y: 156, class: 'sans', 'font-size': 21, fill: C.muted });
+  el('tspan', { x: 80, dy: 0 }, t, 'Every word an agent reads is written into a fixed-size shared state, and its teammate');
+  el('tspan', { x: 80, dy: 28 }, t, 'reads it straight back into its own hidden state. No messages, no text, no retrained weights.');
+}
+// result pills (STORY beat 5)
+function pill(x, y, big, color, line1, line2) {
+  el('rect', { x, y, width: 470, height: 62, rx: 12, fill: '#fff', stroke: C.line }, svg);
+  el('text', { x: x + 20, y: y + 41, class: 'serif', 'font-size': 32, fill: color }, svg, big);
+  el('text', { x: x + 150, y: y + 27, class: 'sans', 'font-size': 15, fill: C.ink }, svg, line1);
+  el('text', { x: x + 150, y: y + 47, class: 'sans', 'font-size': 15, fill: C.muted }, svg, line2);
+}
+pill(1340, 46, '95.90%', C.board, 'held-out join questions answered', 'with the teammate’s board');
+pill(1340, 118, '0.00%', C.muted, 'with an empty board, or with', 'another team’s board');
+
+// ---------- agents ----------
+const AG = {};
+for (const s of ['A', 'B']) {
+  const L = s === 'A', sg = L ? 1 : -1;
+  const px = L ? 110 : 1390, pw = 420, top = 206, bottom = 952;
+  const spine = L ? px + pw - 56 : px + 56;
+  const bx0 = L ? px + 26 : spine + 30, bx1 = L ? spine - 30 : px + pw - 26;
+  AG[s] = { L, sg, spine, bx0, bx1, bars: [], nodes: {} };
+  el('rect', { x: px, y: top, width: pw, height: bottom - top, rx: 18, fill: '#fff', stroke: '#b9c6de', 'stroke-width': 1.5, filter: 'url(#shadow)' });
+  // header
+  const hx = px + 26;
+  el('circle', { cx: hx + 6, cy: top + 30, r: 6, fill: C[s] });
+  el('text', { x: hx + 20, y: top + 36, class: 'sans', 'font-size': 19, 'font-weight': 700, fill: C.ink }, svg, `Agent ${s}`);
+  el('text', { x: hx + 106, y: top + 36, class: 'sans', 'font-size': 15, fill: C.muted }, svg, 'Gemma 3 270M LLM');
+  const fx = px + pw - 112;
+  el('rect', { x: fx, y: top + 16, width: 86, height: 26, rx: 13, fill: '#eef2f9', stroke: '#c7d2e6' });
+  el('text', { x: fx + 43, y: top + 34, class: 'sans', 'font-size': 13.5, 'text-anchor': 'middle', fill: '#4a5a7a', 'font-weight': 600 }, svg, '❄ frozen');
+  AG[s].frozenPill = [fx + 43, top + 29];
+
+  // spine = residual stream (the hidden state)
+  el('line', { x1: spine, y1: yBot, x2: spine, y2: yTop + 2, stroke: '#9aa6bd', 'stroke-width': 2 });
+  el('path', { d: `M${spine - 6},${yTop + 10} L${spine},${yTop} L${spine + 6},${yTop + 10}`, fill: 'none', stroke: '#9aa6bd', 'stroke-width': 2 });
+  const hy = 585, hxs = spine + sg * 18;
+  el('text', { x: hxs, y: hy, class: 'mono', 'font-size': 11.5, 'text-anchor': 'middle', fill: C.muted, transform: `rotate(-90 ${hxs} ${hy})` }, svg, 'hidden state →');
+
+  // next-word box: the model's prediction over its vocabulary
+  const ox = px + 26, ow = pw - 52;
+  el('rect', { x: ox, y: Y.out, width: ow, height: 90, rx: 10, fill: '#fbfcfe', stroke: '#b9c6de' });
+  el('text', { x: ox + 14, y: Y.out + 20, class: 'mono', 'font-size': 11.5, fill: C.muted }, svg, 'next word');
+  TEXT[s].next.forEach(([w, pr], i) => {
+    const ry = Y.out + 38 + i * 19;
+    el('text', { x: ox + 14, y: ry + 5, class: 'sans', 'font-size': i ? 13 : 14.5, 'font-weight': i ? 400 : 700, fill: i ? C.muted : C.ink }, svg, w);
+    el('rect', { x: ox + 96, y: ry - 6, width: ow - 112, height: 12, rx: 6, fill: '#eef1f7' });
+    const bar = el('rect', { x: ox + 96, y: ry - 6, width: (ow - 112) * pr, height: 12, rx: 6, fill: C[s], opacity: i ? 0.35 : 0.85 });
+    if (!i) AG[s].topBar = bar;
+  });
+
+  // text box: the words the agent reads, split into tokens
+  el('rect', { x: ox, y: Y.input, width: ow, height: 76, rx: 10, fill: '#fbfcfe', stroke: '#b9c6de' });
+  el('text', { x: ox + 14, y: Y.input + 19, class: 'mono', 'font-size': 11.5, fill: C.muted }, svg, 'reads');
+  el('text', { x: ox + ow - 14, y: Y.input + 19, class: 'sans', 'font-size': 11.5, 'font-style': 'italic', 'text-anchor': 'end', fill: '#9aa3b5' }, svg, 'example');
+  {
+    let x = ox + 14, y = Y.input + 40;
+    TEXT[s].words.forEach((w, i) => {
+      const last = i === TEXT[s].words.length - 1;
+      const t = el('text', { x: 0, y: 0, class: 'mono', 'font-size': 13, fill: last ? C.ink : '#3b4357', 'font-weight': last ? 700 : 400 }, svg, w);
+      const tw = t.getComputedTextLength();
+      if (x + tw + 14 > ox + ow - 14) { x = ox + 14; y += 25; }
+      t.setAttribute('x', x + 7); t.setAttribute('y', y + 4.5);
+      svg.insertBefore(el('rect', { x, y: y - 10.5, width: tw + 14, height: 21, rx: 5,
+        fill: last ? hexMix('#ffffff', C[s], 0.16) : '#eef1f7', stroke: last ? C[s] : '#d7dce8' }), t);
+      if (last) AG[s].caret = el('rect', { x: x + tw + 18, y: y - 9, width: 2, height: 18, fill: C[s] });
+      x += tw + 19;
+    });
+  }
+
+  const box = (y, h, label, sub, strong) => {
+    const r = el('rect', { x: bx0, y, width: bx1 - bx0, height: h, rx: 5, fill: strong ? '#dfe6f4' : C.bar, stroke: C.barEdge });
+    el('text', { x: bx0 + 10, y: y + h / 2 + 4.5, class: 'mono', 'font-size': 12, fill: strong ? '#2c3a5c' : '#55617a', 'font-weight': strong ? 600 : 400 }, svg, label);
+    if (sub) el('text', { x: bx1 - 10, y: y + h / 2 + 4.5, class: 'sans', 'font-size': 12, 'text-anchor': 'end', fill: strong ? '#3f4c6b' : '#9aa3b5' }, svg, sub);
+    // connector from bar to spine
+    el('line', { x1: L ? bx1 : bx0, y1: y + h / 2, x2: spine, y2: y + h / 2, stroke: C.barEdge, 'stroke-width': 1.2 });
+    return r;
+  };
+  box(Y.norm, 15, 'final norm', '', false);
+  for (let k = 17; k >= 0; k--) {
+    const strong = DEPTHS.includes(k);
+    AG[s].bars[k] = box(Y.bars[k], 17, `layer ${k}`, strong ? `${DEPTH_NAME[k]}` : 'attention · MLP', strong);
+  }
+  // glow overlay for the forward sweep
+  AG[s].sweep = el('rect', { x: bx0, y: 0, width: bx1 - bx0, height: 19, rx: 5, fill: C[s], opacity: 0 });
+}
+
+// ---------- shared state boards ----------
+const BX0 = 745, BX1 = 1175, BH = 150;
+const boards = {};
+let boardsStart = null;
+el('text', { x: 960, y: 246, class: 'mono', 'font-size': 14, 'letter-spacing': 2.5, 'text-anchor': 'middle', fill: C.board, 'font-weight': 600 }, svg, 'SHARED STATE');
+el('text', { x: 960, y: 270, class: 'sans', 'font-size': 15, 'text-anchor': 'middle', fill: C.muted }, svg, 'three boards · fixed size for 2 agents or 100');
+for (const d of [14, 7, 0]) {
+  const top = Y.land[d] - 75;
+  const g = el('g');
+  boardsStart = boardsStart || g;
+  el('rect', { x: BX0, y: top, width: BX1 - BX0, height: BH, rx: 14, fill: '#fff', stroke: C.board, 'stroke-width': 1.6, filter: 'url(#shadow)' }, g);
+  el('text', { x: BX0 + 18, y: top + 25, class: 'sans', 'font-size': 15, 'font-weight': 700, fill: C.ink }, g, `Board ${d}`);
+  el('text', { x: BX0 + 18 + (d >= 10 ? 74 : 64), y: top + 25, class: 'sans', 'font-size': 14, fill: C.muted }, g, `· ${DEPTH_NAME[d]}`);
+  el('text', { x: BX1 - 18, y: top + 25, class: 'mono', 'font-size': 11.5, 'text-anchor': 'end', fill: '#8b84c9' }, g, 'running sums G · H');
+  const cells = [];
+  const cols = 27, rows = 7, pitch = 15, cs = 12;
+  const gx = BX0 + (BX1 - BX0 - (cols * pitch - 3)) / 2, gy = top + 38;
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+    const w = rnd();                                   // earlier writes: a faint mix of A and B
+    const rect = el('rect', { x: gx + c * pitch, y: gy + r * pitch, width: cs, height: cs, rx: 2.5, fill: hexMix(C.A, C.B, w) }, g);
+    cells.push({ rect, base: 0.05 + rnd() * 0.22, wA: 0.6 * (1 - w), wB: 0.6 * w });
+  }
+  boards[d] = { top, cells, cols, rows, pitch, gx, gy };
+}
+
+// ---------- paths: writes, read funnels ----------
+const layerFunnels = svg.insertBefore(document.createElementNS(NS, 'g'), boardsStart); // above the agents, under the boards
+const flows = [];
+for (const s of ['A', 'B']) {
+  const a = AG[s], sg = a.sg, xb = a.L ? BX0 : BX1, peer = s === 'A' ? 'B' : 'A';
+  const gateX = a.L ? 618 : 1302;
+  for (const d of DEPTHS) {
+    const land = Y.land[d], barC = Y.bars[d] + 8.5, gy = land - 50;
+    // read funnel: board -> landing node on the hidden state
+    const tip = [a.spine + sg * 11, land];
+    const e1 = [[xb, land - 16], [xb - sg * 130, land - 16], [a.spine + sg * 95, land], tip];
+    const e2 = [[xb, land + 60], [xb - sg * 130, land + 60], [a.spine + sg * 95, land], tip];
+    el('path', { d: `${bezD(e1)} L${tip} C${e2[2]} ${e2[1]} ${e2[0]} Z`, fill: `url(#fun${s})` }, layerFunnels);
+    el('path', { d: bezD(e1), fill: 'none', stroke: C[peer], 'stroke-opacity': 0.35, 'stroke-width': 1 }, layerFunnels);
+    el('path', { d: bezD(e2), fill: 'none', stroke: C[peer], 'stroke-opacity': 0.35, 'stroke-width': 1 }, layerFunnels);
+    flows.push({ kind: 'read', s, peer, e1, e2, d });
+    // write: hidden state at layer d -> gate -> board
+    const w = [[a.spine, barC], [a.spine + sg * 70, barC], [gateX - sg * 60, gy], [gateX, gy]];
+    el('path', { d: bezD(w) + ` L${xb},${gy}`, fill: 'none', stroke: C[s], 'stroke-width': 1.6, 'stroke-dasharray': '2 5', 'stroke-linecap': 'round', opacity: 0.8 });
+    el('circle', { cx: a.spine, cy: barC, r: 3.5, fill: C[s] });
+    flows.push({ kind: 'write', s, w, gateX, gy, xb, d });
+  }
+  // post-norm landing: board 14 read again, just before the word head
+  const land = Y.land.post, top14 = boards[14].top, tip = [a.spine + sg * 11, land];
+  const m0 = a.L ? BX0 + 22 : BX1 - 22, m1 = a.L ? BX0 + 118 : BX1 - 118;
+  const e1 = [[m0, top14], [m0, top14 - 70], [a.spine + sg * 110, land], tip];
+  const e2 = [[m1, top14], [m1, top14 - 110], [a.spine + sg * 150, land], tip];
+  el('path', { d: `${bezD(e1)} L${tip} C${e2[2]} ${e2[1]} ${e2[0]} Z`, fill: `url(#fun${s})` }, layerFunnels);
+  el('path', { d: bezD(e1), fill: 'none', stroke: C[peer], 'stroke-opacity': 0.35 }, layerFunnels);
+  el('path', { d: bezD(e2), fill: 'none', stroke: C[peer], 'stroke-opacity': 0.35 }, layerFunnels);
+  flows.push({ kind: 'read', s, peer, e1, e2, d: 'post' });
+}
+// gates (drawn on top of the write lines)
+for (const f of flows.filter(f => f.kind === 'write')) {
+  el('circle', { cx: f.gateX, cy: f.gy, r: 12, fill: '#fff', stroke: C[f.s], 'stroke-width': 1.8 });
+  f.dial = el('line', { x1: f.gateX, y1: f.gy + 7, x2: f.gateX, y2: f.gy - 7, stroke: C[f.s], 'stroke-width': 2.4, 'stroke-linecap': 'round' });
+}
+// landing nodes (+) on each hidden state
+for (const s of ['A', 'B']) for (const d of [...DEPTHS, 'post']) {
+  const a = AG[s], y = Y.land[d];
+  const halo = el('circle', { cx: a.spine, cy: y, r: 16, fill: C.board, opacity: 0, filter: 'url(#glow)' });
+  el('circle', { cx: a.spine, cy: y, r: 10.5, fill: '#fff', stroke: C.board, 'stroke-width': 2 });
+  el('path', { d: `M${a.spine - 5},${y} h10 M${a.spine},${y - 5} v10`, stroke: C.board, 'stroke-width': 2.2, 'stroke-linecap': 'round' });
+  a.nodes[d] = halo;
+}
+
+// ---------- numbered callouts + footer ----------
+function marker(n, x, y) {
+  el('circle', { cx: x, cy: y, r: 13, fill: C.ink });
+  el('text', { x, y: y + 5, class: 'sans', 'font-size': 14, 'font-weight': 700, 'text-anchor': 'middle', fill: '#fff' }, svg, n);
+}
+marker('1', 618, Y.land[7] - 50 - 30);                    // A's write gate at depth 7
+marker('2', BX1 + 2, boards[7].top - 2);                    // the boards
+marker('3', AG.B.spine - 34, Y.land[7] + 28);               // B's landing at depth 7
+marker('4', AG.A.frozenPill[0] - 58, AG.A.frozenPill[1]);   // frozen
+const FOOT = [
+  ['Write', ['At layers 0, 7 and 14 each word files a key (what', 'I just saw) and a value (the next word and its', 'meaning). A gate stores it, stores silence, or skips it.']],
+  ['Shared state', ['One board per depth: running sums that writes add', 'into, never overwrite. Reads solve the board, which', 'cancels cross-talk. Same size for 2 agents or 100.']],
+  ['Read into the hidden state', ['Its own hidden state is the query; it sees only', 'teammates’ earlier writes. The answer is added into', 'its residual stream before layers 0, 7, 14 and the head.']],
+  ['Frozen Gemma', ['Gemma’s weights never change. With an empty', 'board every add is exactly zero: plain Gemma,', 'bit for bit.']],
+];
+FOOT.forEach(([title, lines], i) => {
+  const x = 110 + i * 430, y = 996;
+  marker(String(i + 1), x + 13, y);
+  el('text', { x: x + 36, y: y + 5, class: 'sans', 'font-size': 16, 'font-weight': 700, fill: C.ink }, svg, title);
+  const t = el('text', { x: x + 36, y: y + 27, class: 'sans', 'font-size': 13.5, fill: C.muted });
+  lines.forEach((ln, j) => el('tspan', { x: x + 36, dy: j ? 18 : 0 }, t, ln));
+});
+// legend chips under the title strip, above the boards
+{
+  const y = 300, items = [[C.A, 'Agent A’s writes'], [C.B, 'Agent B’s writes']];
+  let x = 812;
+  items.forEach(([c, label]) => {
+    el('circle', { cx: x, cy: y, r: 5.5, fill: c });
+    el('text', { x: x + 12, y: y + 5, class: 'sans', 'font-size': 14, fill: C.ink }, svg, label);
+    x += 160;
+  });
+}
+
+// ---------- particles ----------
+const pg = el('g');
+const pool = [];
+function dot(i) {
+  if (!pool[i]) pool[i] = el('circle', { r: 0 }, pg);
+  return pool[i];
+}
+// Which cell a write's key lands on: a stand-in for its learned address. Collisions are allowed (cross-talk).
+function target(f, i, p) {
+  let h = ((f.s === 'A' ? 1 : 2) * 73856093) ^ (f.d * 19349663) ^ ((i * 2 + p + 1) * 83492791);
+  h = Math.imul(h ^ (h >>> 13), 0x5bd1e995) >>> 0;
+  h = (h ^ (h >>> 15)) >>> 0;
+  const b = boards[f.d];
+  return { r: h % b.rows, c: (h >>> 8) % b.cols };
+}
+const mod = (x, m) => ((x % m) + m) % m;
+const READ_LINES = [0.12, 0.32, 0.5, 0.68, 0.88], READ_PER = 5, WRITE_PER = 9;
+
+function render(t) {
+  const ph = 2 * Math.PI * t / T;
+  let n = 0;
+  for (const f of flows) {
+    if (f.kind === 'read') {
+      READ_LINES.forEach((fl, li) => {
+        for (let i = 0; i < READ_PER; i++) {
+          const u = frac(2 * t / T + i / READ_PER + li * 0.137);
+          const p = bez(f.e1, u), q = bez(f.e2, u);
+          const x = lerp(p[0], q[0], fl), y = lerp(p[1], q[1], fl);
+          const a = smooth(0, 0.12, u) * (1 - smooth(0.9, 1, u));
+          const c = dot(n++);
+          c.setAttribute('cx', x.toFixed(1)); c.setAttribute('cy', y.toFixed(1));
+          c.setAttribute('r', (3.4 - 1.6 * u).toFixed(2));
+          c.setAttribute('fill', C[f.peer]); c.setAttribute('stroke', 'none');
+          c.setAttribute('opacity', (0.85 * a).toFixed(3));
+        }
+      });
+    } else {
+      for (let i = 0; i < WRITE_PER; i++) {
+        const phs = i / WRITE_PER + f.d * 0.05, v = 2 * t / T + phs, u = frac(v);
+        const tg = target(f, i, (Math.floor(v) + 1) & 1), b = boards[f.d];
+        const cx = b.gx + tg.c * b.pitch + 6, cy = b.gy + tg.r * b.pitch + 6;
+        let x, y;
+        if (u < 0.6) [x, y] = bez(f.w, u / 0.6);                                         // hidden state -> gate
+        else if (u < 0.78) { x = lerp(f.gateX, f.xb, (u - 0.6) / 0.18); y = f.gy; }      // gate -> board edge
+        else { const k = smooth(0, 1, (u - 0.78) / 0.22); x = lerp(f.xb, cx, k); y = lerp(f.gy, cy, k); } // -> its cell
+        const fate = i % 3;                         // 0 useful, 1 filler (null anchor), 2 irrelevant
+        const after = u > 0.6;
+        let op = smooth(0, 0.08, u) * (1 - smooth(0.96, 1, u));
+        if (after && fate === 2) op *= 1 - smooth(0.6, 0.68, u);
+        const c = dot(n++);
+        c.setAttribute('cx', x.toFixed(1)); c.setAttribute('cy', y.toFixed(1));
+        if (after && fate === 1) {
+          c.setAttribute('r', 3.6); c.setAttribute('fill', '#fff');
+          c.setAttribute('stroke', C[f.s]); c.setAttribute('stroke-width', 1.6);
+        } else {
+          c.setAttribute('r', after ? 4.2 : 3.2); c.setAttribute('fill', C[f.s]); c.setAttribute('stroke', 'none');
+        }
+        c.setAttribute('opacity', op.toFixed(3));
+      }
+      f.dial.setAttribute('transform', `rotate(${(35 * Math.sin(2 * ph + f.d)).toFixed(1)} ${f.gateX} ${f.gy})`);
+    }
+  }
+  // board values change as writes land: each kept write adds into its cell, and a little into its row and
+  // column (a write adds an outer product to the running sums); a filler write claims the cell but adds silence
+  for (const d of DEPTHS) {
+    const b = boards[d], N = b.cells.length;
+    b.val = new Float32Array(N); b.wa = new Float32Array(N); b.wb = new Float32Array(N);
+    b.ring = new Float32Array(N); b.hit = new Float32Array(N); b.hitSide = new Array(N);
+  }
+  for (const f of flows) {
+    if (f.kind !== 'write') continue;
+    const b = boards[f.d];
+    for (let i = 0; i < WRITE_PER; i++) {
+      const fate = i % 3;
+      if (fate === 2) continue;
+      const phs = i / WRITE_PER + f.d * 0.05;
+      for (const p of [0, 1]) {
+        const dt = mod(t - (p - phs) * T / 2, T);                // seconds since this write last landed
+        const { r, c } = target(f, i, p), j = r * b.cols + c;
+        const e = Math.exp(-dt / 2.4), fl = Math.exp(-dt / 0.35);
+        if (fl > b.hit[j]) { b.hit[j] = fl; b.hitSide[j] = f.s; }
+        if (fate === 1) { b.ring[j] = Math.max(b.ring[j], e); continue; }
+        const add = (k, a) => { b.val[k] += a; (f.s === 'A' ? b.wa : b.wb)[k] += a; };
+        add(j, 1.1 * e);
+        for (let cc = 0; cc < b.cols; cc++) if (cc !== c) add(r * b.cols + cc, 0.2 * e * Math.exp(-Math.abs(cc - c) / 5));
+        for (let rr = 0; rr < b.rows; rr++) if (rr !== r) add(rr * b.cols + c, 0.2 * e * Math.exp(-Math.abs(rr - r) / 3));
+      }
+    }
+  }
+  for (const d of DEPTHS) {
+    const b = boards[d];
+    b.cells.forEach((cell, k) => {
+      const wa = cell.wA + b.wa[k], wb = cell.wB + b.wb[k];
+      const rect = cell.rect, ringOn = b.ring[k] > 0.05, sOp = Math.max(b.hit[k], 0.9 * b.ring[k]);
+      rect.setAttribute('fill', hexMix(C.A, C.B, wb / (wa + wb)));
+      rect.setAttribute('fill-opacity', Math.min(1, cell.base + 0.85 * b.val[k]).toFixed(3));
+      if (sOp > 0.04) {
+        rect.setAttribute('stroke', C[b.hitSide[k] || 'A']);
+        rect.setAttribute('stroke-width', (ringOn ? 1.6 : 2.2).toFixed(1));
+        rect.setAttribute('stroke-opacity', sOp.toFixed(3));
+      } else rect.setAttribute('stroke', 'none');
+    });
+  }
+  // forward sweep through each agent, B half a beat behind A
+  for (const s of ['A', 'B']) {
+    const a = AG[s];
+    const p = frac(t / T * 2 + (s === 'B' ? 0.5 : 0));
+    const y = lerp(yBot, yTop, p);
+    a.sweep.setAttribute('y', (y - 9.5).toFixed(1));
+    a.topBar.setAttribute('opacity', (0.6 + 0.4 * Math.exp(-(((1 - p) / 0.08) ** 2))).toFixed(3));
+    a.caret.setAttribute('opacity', frac(t) < 0.5 ? 1 : 0);
+    a.sweep.setAttribute('opacity', (0.16 * Math.sin(Math.PI * p)).toFixed(3));
+    for (const d of [...DEPTHS, 'post']) {
+      const dist = Math.abs(y - Y.land[d]);
+      a.nodes[d].setAttribute('opacity', (0.55 * Math.exp(-((dist / 28) ** 2))).toFixed(3));
+    }
+  }
+}
+
+const q = new URLSearchParams(location.search);
+window.__render = render;            // frame export drives this directly
+if (q.has('t')) render(+q.get('t'));
+else if (matchMedia('(prefers-reduced-motion: reduce)').matches) render(2.6);
+else { const t0 = performance.now(); const loop = now => { render((now - t0) / 1000); requestAnimationFrame(loop); }; requestAnimationFrame(loop); }
+</script>
+</body>
+</html>

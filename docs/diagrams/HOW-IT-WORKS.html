@@ -1,0 +1,1483 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>M3 Architecture — How Every Part Works</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Figtree:wght@400;600;700;800;900&display=swap">
+<style>
+:root {
+  --ground: #A9A6A0;
+  --ground-2: #C2C0BB;
+  --panel: #33322E;
+  --panel-2: #2A2926;
+  --well: #1B1A17;
+  --well-line: #2E2D29;
+  --grid-surface: #B3B0AA;
+  --ink: #26251F;
+  --ink-soft: #55534C;
+  --paper: #FFFFFF;
+  --paper-dim: #B1AFA8;
+  --amber: #F0A63C;
+  --amber-ink: #1B1A17;
+  --alert: #E0532F;
+  --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --sans: "Figtree", "Avenir Next", "Helvetica Neue", Arial, sans-serif;
+}
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--ground);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 16px;
+  line-height: 1.6;
+}
+a { color: var(--ink); text-decoration: underline; text-underline-offset: 2px; }
+a:hover { color: #000; }
+
+.wrap {
+  width: 100%;
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 56px 32px 104px;
+  display: flex;
+  flex-direction: column;
+  gap: 64px;
+}
+
+/* Header & Nav */
+header { display: flex; flex-direction: column; gap: 18px; }
+.badges { display: flex; gap: 8px; flex-wrap: wrap; }
+.badge {
+  font: 700 11px/1 var(--mono);
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  padding: 6px 9px;
+  border-radius: 4px;
+  background: var(--panel);
+  color: var(--paper);
+}
+.badge.amber { background: var(--amber); color: var(--amber-ink); }
+h1 {
+  margin: 0;
+  font-size: clamp(36px, 5vw, 56px);
+  line-height: 1.05;
+  font-weight: 900;
+  letter-spacing: -0.02em;
+}
+.lead {
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.5;
+  max-width: 840px;
+  color: var(--ink);
+}
+.toc {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 4px;
+}
+.toc a {
+  text-decoration: none;
+  background: var(--panel);
+  color: var(--paper);
+  font: 700 11px/1 var(--mono);
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  padding: 8px 11px;
+  border-radius: 5px;
+}
+.toc a:hover { background: #43413C; color: var(--paper); }
+.toc a.fn-jump { background: var(--panel-2); color: var(--amber); }
+.toc a.fn-jump:hover { background: var(--well); }
+
+/* Single Amber Callout */
+.callout {
+  background: var(--amber);
+  color: var(--amber-ink);
+  padding: 18px 22px;
+  border-radius: 6px;
+  max-width: 860px;
+  font-size: 15px;
+  line-height: 1.55;
+}
+.callout b { font-weight: 800; }
+
+/* Sections */
+section { display: flex; flex-direction: column; gap: 20px; }
+.sec-head { display: flex; flex-direction: column; gap: 8px; }
+.sec-kicker {
+  font: 700 11px/1 var(--mono);
+  letter-spacing: .05em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+}
+h2 {
+  margin: 0;
+  font-size: clamp(26px, 3.2vw, 34px);
+  line-height: 1.15;
+  font-weight: 900;
+  letter-spacing: -0.015em;
+}
+h3 {
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.25;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+.intro-p { margin: 0; max-width: 840px; font-size: 16.5px; }
+
+/* Footnote superscripts */
+.fn {
+  display: inline-block;
+  font: 700 11px/1 var(--mono);
+  color: var(--amber-ink);
+  background: var(--amber);
+  padding: 2px 5px;
+  border-radius: 3px;
+  text-decoration: none;
+  vertical-align: 2px;
+  margin-left: 3px;
+}
+.fn:hover { background: #ffc066; color: var(--amber-ink); }
+.dark .fn, .well .fn, .t .fn { background: var(--amber); color: var(--amber-ink); }
+
+/* Value chips */
+.chip-row { display: flex; flex-wrap: wrap; gap: 14px 20px; align-items: center; }
+.chip-item { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: var(--ink); }
+.chip {
+  background: var(--panel-2);
+  color: var(--paper);
+  font: 700 13px/1 var(--mono);
+  font-variant-numeric: tabular-nums;
+  padding: 5px 8px;
+  border-radius: 4px;
+}
+
+/* Panels & Wells */
+.well {
+  background: var(--well);
+  border: 2px solid var(--panel);
+  border-radius: 6px;
+  color: var(--paper);
+  padding: 22px;
+}
+.strip {
+  background: var(--ground-2);
+  border-radius: 6px;
+  padding: 20px 22px;
+  color: var(--ink);
+}
+.card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 16px;
+}
+.card-grid.two { grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); }
+.part {
+  background: var(--panel);
+  color: var(--paper);
+  border-radius: 6px;
+  padding: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.part-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+.part-tag {
+  font: 700 11px/1 var(--mono);
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  color: var(--amber);
+}
+.part-dim {
+  font: 500 11px/1 var(--mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--paper-dim);
+  background: var(--panel-2);
+  padding: 4px 7px;
+  border-radius: 3px;
+  white-space: nowrap;
+}
+.part h3 { color: var(--paper); font-size: 19px; }
+.part p { margin: 0; font-size: 15px; color: #E8E6E0; }
+.why {
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid #45433E;
+  font-size: 14px;
+  color: var(--paper-dim);
+}
+.why b { color: var(--amber); font-weight: 700; }
+
+/* Buttons */
+.btn-bar { display: flex; flex-wrap: wrap; gap: 8px; }
+.btn {
+  border: none;
+  cursor: pointer;
+  background: var(--panel);
+  color: var(--paper);
+  font: 700 11px/1 var(--mono);
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  padding: 9px 12px;
+  border-radius: 5px;
+}
+.btn:hover { background: #46443F; }
+.btn.active { background: var(--amber); color: var(--amber-ink); }
+
+/* Interactive Schematic */
+.schematic-well {
+  background: var(--well);
+  border: 2px solid var(--panel);
+  border-radius: 6px;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.schematic-scroll { overflow-x: auto; }
+.schematic-caption {
+  background: var(--panel-2);
+  color: #E8E6E0;
+  border-radius: 5px;
+  padding: 13px 16px;
+  font-size: 14.5px;
+  line-height: 1.5;
+}
+.schematic-caption b { color: var(--amber); }
+
+/* Pipeline Flow Strips */
+.flow {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 10px;
+}
+.flow-step {
+  background: var(--well);
+  border: 2px solid var(--panel);
+  border-radius: 6px;
+  padding: 14px 15px;
+  color: var(--paper);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.flow-step.hi { border-color: var(--amber); }
+.flow-num {
+  font: 700 11px/1 var(--mono);
+  letter-spacing: .05em;
+  color: var(--amber);
+}
+.flow-title { font-weight: 800; font-size: 15px; line-height: 1.25; }
+.flow-desc { font-size: 13.5px; line-height: 1.45; color: var(--paper-dim); }
+
+/* Null-anchor comparison boxes */
+.gate-trio {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 14px;
+}
+.gate-case {
+  background: var(--well);
+  border: 2px solid var(--panel);
+  border-radius: 6px;
+  padding: 16px 18px;
+  color: var(--paper);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.gate-case.anchor { border-color: var(--amber); }
+.meter-row { display: flex; align-items: center; gap: 10px; font: 500 12px/1 var(--mono); color: var(--paper-dim); }
+.meter-lbl { width: 84px; flex-shrink: 0; }
+.meter-track { flex: 1; height: 8px; background: var(--panel-2); border-radius: 3px; overflow: hidden; }
+.meter-fill { height: 100%; background: var(--amber); border-radius: 3px; }
+.meter-fill.dim { background: #6A6861; }
+
+/* Tables */
+.table-wrap { overflow-x: auto; border-radius: 6px; }
+.t {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  background: var(--well);
+  border: 2px solid var(--panel);
+  border-radius: 6px;
+  overflow: hidden;
+  font-size: 14px;
+}
+.t th, .t td {
+  padding: 11px 13px;
+  border-bottom: 1px solid var(--well-line);
+  text-align: left;
+  vertical-align: top;
+  color: var(--paper);
+}
+.t thead th {
+  background: var(--panel);
+  font: 700 11px/1.2 var(--mono);
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  color: var(--paper-dim);
+}
+.t tbody tr:last-child th, .t tbody tr:last-child td { border-bottom: none; }
+.t tbody th { font-weight: 700; color: var(--paper); }
+.t .mono { font-family: var(--mono); font-size: 12.5px; color: var(--paper-dim); font-variant-numeric: tabular-nums; }
+
+/* Sliders */
+input[type=range] {
+  width: 100%;
+  accent-color: var(--amber);
+  cursor: pointer;
+}
+
+/* Multipole Visual Widget */
+.kernel-grid {
+  display: grid;
+  grid-template-columns: minmax(280px, 1.15fr) minmax(280px, 1fr);
+  gap: 20px;
+  align-items: stretch;
+}
+@media (max-width: 820px) {
+  .kernel-grid { grid-template-columns: 1fr; }
+  .card-grid.two { grid-template-columns: 1fr; }
+  .wrap { padding: 36px 18px 80px; }
+}
+.verdict-pill {
+  display: inline-block;
+  font: 700 12px/1 var(--mono);
+  letter-spacing: .03em;
+  padding: 6px 10px;
+  border-radius: 4px;
+  background: var(--panel);
+  color: var(--paper);
+}
+.verdict-pill.hit { background: var(--amber); color: var(--amber-ink); }
+.verdict-pill.bad { background: var(--alert); color: var(--paper); }
+
+/* Attention Block Diagram */
+.attn-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 12px;
+}
+.attn-box {
+  background: var(--well);
+  border: 2px solid var(--panel);
+  border-radius: 6px;
+  padding: 16px;
+  color: var(--paper);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.attn-box.hooked { border-color: var(--amber); }
+.attn-letter {
+  font: 700 22px/1 var(--mono);
+  color: var(--paper-dim);
+}
+.attn-box.hooked .attn-letter { color: var(--amber); }
+.attn-status {
+  font: 700 10.5px/1 var(--mono);
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  padding: 4px 7px;
+  border-radius: 3px;
+  align-self: flex-start;
+  background: var(--panel);
+  color: var(--paper-dim);
+}
+.attn-box.hooked .attn-status { background: var(--amber); color: var(--amber-ink); }
+
+/* Footnotes */
+.footnotes {
+  border-top: 3px solid var(--panel);
+  padding-top: 36px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.fn-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.fn-item {
+  background: var(--well);
+  border: 2px solid var(--panel);
+  border-radius: 6px;
+  padding: 18px 20px;
+  color: var(--paper);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.fn-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.fn-id {
+  background: var(--amber);
+  color: var(--amber-ink);
+  font: 700 11px/1 var(--mono);
+  padding: 4px 7px;
+  border-radius: 3px;
+}
+.fn-title { font-weight: 800; font-size: 16px; color: var(--paper); }
+.eq {
+  background: var(--panel-2);
+  border-left: 3px solid var(--amber);
+  padding: 10px 14px;
+  border-radius: 4px;
+  font: 400 13.5px/1.65 var(--mono);
+  font-variant-numeric: tabular-nums;
+  color: #F4F2EC;
+  overflow-x: auto;
+  white-space: pre-wrap;
+}
+.fn-note { margin: 0; font-size: 13.5px; color: var(--paper-dim); }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<!-- HEADER -->
+<header>
+  <div class="badges">
+    <span class="badge amber">ARCHITECTURE GUIDE</span>
+    <span class="badge">M3 · P4-SCREEN4B-VW256-P3</span>
+    <span class="badge">FROZEN GEMMA 3 270M HOST</span>
+  </div>
+  <h1>How the M3 architecture works</h1>
+  <p class="lead">M3 lets multiple copies of a frozen language model share knowledge without exchanging text messages. Every copy runs the exact same small interface bolted onto Gemma 3 270M: as each agent reads its own text, it writes compressed key-value records into a shared, fixed-size board; as it thinks and answers, it queries that board to pull in facts from teammates and gently steer its own attention.</p>
+  <nav class="toc" aria-label="Sections">
+    <a href="#sec-overview">1. Big Picture</a>
+    <a href="#sec-write">2. Writing</a>
+    <a href="#sec-board">3. The Board</a>
+    <a href="#sec-read">4. Reading &amp; Injection</a>
+    <a href="#sec-attn">5. Attention Hooks</a>
+    <a href="#sec-map">6. Component Index</a>
+    <a href="#sec-math" class="fn-jump">Footnotes · Exact Math</a>
+  </nav>
+  <div class="callout">
+    <b>The empty-board guarantee:</b> Every single M3 module — dual beams, local bias, post-norm erasure, read expansion, and attention steering hooks — is wired so that when the shared board has no writes (or returns zero), its output is <b>identically zero</b>. Alone, an M3 agent behaves bit-for-bit like bare Gemma 3 270M.
+  </div>
+</header>
+
+<!-- SECTION 1: BIG PICTURE -->
+<section id="sec-overview">
+  <div class="sec-head">
+    <span class="sec-kicker">Section 1 · Overview</span>
+    <h2>One frozen backbone, three shared boards, zero messages</h2>
+  </div>
+  <p class="intro-p">Every agent is a copy of the exact same frozen 18-layer <b>Gemma 3 270M</b> transformer (hidden width 640). Its pretrained weights never change, and no agent ever sees another agent's text or key-value cache. Instead, M3 attaches identical lightweight interface modules to every agent at specific depths of the transformer. Because there are no per-agent weights and the board's memory size never grows with agent count, the exact same architecture applies to 2 agents or 100.</p>
+
+  <div class="chip-row">
+    <span class="chip-item"><span class="chip">18</span> frozen Gemma layers (0–17)</span>
+    <span class="chip-item"><span class="chip">640</span> host hidden width</span>
+    <span class="chip-item"><span class="chip">3</span> board depths (layers 0, 7, 14)</span>
+    <span class="chip-item"><span class="chip">4</span> read landings (0, 7, 14, post-norm)</span>
+    <span class="chip-item"><span class="chip">256</span> key &amp; value width</span>
+    <span class="chip-item"><span class="chip">2,432</span> expanded board coordinates</span>
+    <span class="chip-item"><span class="chip">6</span> attention-hooked layers (0–1, 14–17)</span>
+  </div>
+
+  <!-- Interactive Architecture Schematic -->
+  <div class="schematic-well">
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px">
+      <div style="font:700 12px/1 var(--mono); letter-spacing:.04em; color:var(--paper-dim); text-transform:uppercase">Interactive architecture map · filter a pathway</div>
+      <div class="btn-bar" role="group" aria-label="Filter diagram pathway">
+        <button class="btn active" data-mode="all">All pathways</button>
+        <button class="btn" data-mode="write">Write path</button>
+        <button class="btn" data-mode="board">Shared board</button>
+        <button class="btn" data-mode="read">Read &amp; inject</button>
+        <button class="btn" data-mode="attn">Attention hooks</button>
+      </div>
+    </div>
+
+    <div class="schematic-scroll">
+      <svg id="arch-svg" viewBox="0 0 1040 430" width="1040" height="430" style="display:block; width:100%; min-width:860px; height:auto; font-family:Figtree, sans-serif">
+        <defs>
+          <marker id="arr-dim" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M0 1 L7 4 L0 7 Z" fill="#7D7A72"/>
+          </marker>
+          <marker id="arr-amb" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M0 1 L7 4 L0 7 Z" fill="#F0A63C"/>
+          </marker>
+          <marker id="arr-wht" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M0 1 L7 4 L0 7 Z" fill="#FFFFFF"/>
+          </marker>
+        </defs>
+
+        <!-- Faint background grid -->
+        <g stroke="#2E2D29" stroke-width="1">
+          <line x1="0" y1="70" x2="1040" y2="70"/>
+          <line x1="0" y1="185" x2="1040" y2="185"/>
+          <line x1="0" y1="300" x2="1040" y2="300"/>
+        </g>
+
+        <!-- Column headers -->
+        <text x="20" y="28" fill="#B1AFA8" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700">WRITER AGENT (FROZEN GEMMA)</text>
+        <text x="380" y="28" fill="#F0A63C" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700">SHARED BOARDS (FIXED SIZE)</text>
+        <text x="720" y="28" fill="#B1AFA8" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700">READER AGENT (FROZEN GEMMA)</text>
+
+        <!-- WRITER COLUMN -->
+        <g class="layer-group" data-group="write">
+          <rect x="20" y="48" width="230" height="44" rx="5" fill="#2A2926" stroke="#4A4842" stroke-width="1.5"/>
+          <text x="34" y="67" fill="#FFFFFF" font-size="13" font-weight="700">Layer 0 input + 3 EMA traces</text>
+          <text x="34" y="83" fill="#B1AFA8" font-size="11" font-family="JetBrains Mono, monospace">Depth-0 key (256)</text>
+
+          <rect x="20" y="138" width="230" height="44" rx="5" fill="#2A2926" stroke="#4A4842" stroke-width="1.5"/>
+          <text x="34" y="157" fill="#FFFFFF" font-size="13" font-weight="700">Layer 7 input + last-2 tokens</text>
+          <text x="34" y="173" fill="#B1AFA8" font-size="11" font-family="JetBrains Mono, monospace">Depth-7 key (12 sem + 4 trk)</text>
+
+          <rect x="20" y="228" width="230" height="44" rx="5" fill="#2A2926" stroke="#4A4842" stroke-width="1.5"/>
+          <text x="34" y="247" fill="#FFFFFF" font-size="13" font-weight="700">Layer 14 input + last-2 tokens</text>
+          <text x="34" y="263" fill="#B1AFA8" font-size="11" font-family="JetBrains Mono, monospace">Depth-14 key (12 sem + 4 trk)</text>
+
+          <rect x="20" y="318" width="230" height="90" rx="5" fill="#33322E" stroke="#F0A63C" stroke-width="1.5"/>
+          <text x="34" y="340" fill="#F0A63C" font-size="11" font-weight="700" font-family="JetBrains Mono, monospace">FINAL LAYER + NEXT TOKEN</text>
+          <text x="34" y="360" fill="#FFFFFF" font-size="13" font-weight="700">Values (256) + Dual Gates</text>
+          <text x="34" y="378" fill="#B1AFA8" font-size="11.5">Learned 640→256 token shortcut</text>
+          <text x="34" y="394" fill="#B1AFA8" font-size="11.5">+ residual, write gate, value gate</text>
+
+          <!-- Vertical spine on writer -->
+          <line x1="135" y1="92" x2="135" y2="136" stroke="#7D7A72" stroke-width="1.5" marker-end="url(#arr-dim)"/>
+          <line x1="135" y1="182" x2="135" y2="226" stroke="#7D7A72" stroke-width="1.5" marker-end="url(#arr-dim)"/>
+          <line x1="135" y1="272" x2="135" y2="316" stroke="#7D7A72" stroke-width="1.5" marker-end="url(#arr-dim)"/>
+
+          <!-- Write arrows to boards -->
+          <path d="M 250 70 L 372 70" stroke="#F0A63C" stroke-width="2" fill="none" marker-end="url(#arr-amb)"/>
+          <path d="M 250 160 L 372 160" stroke="#F0A63C" stroke-width="2" fill="none" marker-end="url(#arr-amb)"/>
+          <path d="M 250 250 L 372 250" stroke="#F0A63C" stroke-width="2" fill="none" marker-end="url(#arr-amb)"/>
+          <!-- Values/gates bus up to write lines -->
+          <path d="M 250 355 L 308 355 L 308 70" stroke="#F0A63C" stroke-width="1.5" stroke-dasharray="4 3" fill="none"/>
+          <circle cx="308" cy="70" r="3.5" fill="#F0A63C"/>
+          <circle cx="308" cy="160" r="3.5" fill="#F0A63C"/>
+          <circle cx="308" cy="250" r="3.5" fill="#F0A63C"/>
+          <text x="260" y="346" fill="#F0A63C" font-size="10.5" font-family="JetBrains Mono, monospace">v, g, vg</text>
+        </g>
+
+        <!-- BOARD COLUMN -->
+        <g class="layer-group" data-group="board">
+          <rect x="380" y="42" width="244" height="58" rx="6" fill="#1B1A17" stroke="#F0A63C" stroke-width="2"/>
+          <text x="394" y="64" fill="#F0A63C" font-size="13.5" font-weight="800">Board 0 (Surface &amp; local phrase)</text>
+          <text x="394" y="84" fill="#B1AFA8" font-size="11" font-family="JetBrains Mono, monospace">G₀ (2432²) · H₀ (2432×256) · v_rms</text>
+
+          <rect x="380" y="132" width="244" height="58" rx="6" fill="#1B1A17" stroke="#F0A63C" stroke-width="2"/>
+          <text x="394" y="154" fill="#F0A63C" font-size="13.5" font-weight="800">Board 7 (Mid-level concepts)</text>
+          <text x="394" y="174" fill="#B1AFA8" font-size="11" font-family="JetBrains Mono, monospace">G₇ (2432²) · H₇ (2432×256) · v_rms</text>
+
+          <rect x="380" y="222" width="244" height="58" rx="6" fill="#1B1A17" stroke="#F0A63C" stroke-width="2"/>
+          <text x="394" y="244" fill="#F0A63C" font-size="13.5" font-weight="800">Board 14 (Deep context)</text>
+          <text x="394" y="264" fill="#B1AFA8" font-size="11" font-family="JetBrains Mono, monospace">G₁₄ (2432²) · H₁₄ (2432×256) · v_rms</text>
+
+          <rect x="380" y="318" width="244" height="90" rx="6" fill="#2A2926" stroke="#4A4842" stroke-width="1.5"/>
+          <text x="394" y="340" fill="#FFFFFF" font-size="12.5" font-weight="800">Multipole Map + Ridge Solve</text>
+          <text x="394" y="360" fill="#B1AFA8" font-size="11.5">16 unit heads → 2,432 features</text>
+          <text x="394" y="378" fill="#B1AFA8" font-size="11.5">Peer-only, earlier ticks only</text>
+          <text x="394" y="396" fill="#B1AFA8" font-size="11.5">Cancels cross-talk before lookup</text>
+        </g>
+
+        <!-- READER COLUMN -->
+        <g class="layer-group" data-group="read">
+          <!-- Landing 0 -->
+          <rect x="720" y="42" width="300" height="58" rx="5" fill="#33322E" stroke="#FFFFFF" stroke-width="1.5"/>
+          <text x="734" y="63" fill="#FFFFFF" font-size="13" font-weight="700">Landing 0 (before Layer 0)</text>
+          <text x="734" y="81" fill="#B1AFA8" font-size="11" font-family="JetBrains Mono, monospace">2 beams + EMA · gate · 256→640 add</text>
+
+          <!-- Landing 7 -->
+          <rect x="720" y="132" width="300" height="58" rx="5" fill="#33322E" stroke="#FFFFFF" stroke-width="1.5"/>
+          <text x="734" y="153" fill="#FFFFFF" font-size="13" font-weight="700">Landing 7 (before Layer 7)</text>
+          <text x="734" y="171" fill="#B1AFA8" font-size="11" font-family="JetBrains Mono, monospace">2 beams + tok1/2 · gate · 256→640 add</text>
+
+          <!-- Landing 14 -->
+          <rect x="720" y="222" width="300" height="58" rx="5" fill="#33322E" stroke="#FFFFFF" stroke-width="1.5"/>
+          <text x="734" y="243" fill="#FFFFFF" font-size="13" font-weight="700">Landing 14 (before Layer 14)</text>
+          <text x="734" y="261" fill="#B1AFA8" font-size="11" font-family="JetBrains Mono, monospace">2 beams + tok1/2 · gate · 256→640 add</text>
+
+          <!-- Landing post -->
+          <rect x="720" y="328" width="300" height="80" rx="5" fill="#33322E" stroke="#F0A63C" stroke-width="1.5"/>
+          <text x="734" y="349" fill="#F0A63C" font-size="11" font-weight="700" font-family="JetBrains Mono, monospace">AFTER FINAL NORM → WORD HEAD</text>
+          <text x="734" y="369" fill="#FFFFFF" font-size="13" font-weight="700">Landing "post" (reads Board 14 again)</text>
+          <text x="734" y="388" fill="#B1AFA8" font-size="11" font-family="JetBrains Mono, monospace">2 beams + erase own guess + 256→640</text>
+
+          <!-- Read arrows from boards -->
+          <path d="M 624 70 L 712 70" stroke="#FFFFFF" stroke-width="2" fill="none" marker-end="url(#arr-wht)"/>
+          <path d="M 624 160 L 712 160" stroke="#FFFFFF" stroke-width="2" fill="none" marker-end="url(#arr-wht)"/>
+          <path d="M 624 250 L 712 250" stroke="#FFFFFF" stroke-width="2" fill="none" marker-end="url(#arr-wht)"/>
+          <!-- Board 14 also feeds post -->
+          <path d="M 624 264 L 670 264 L 670 368 L 712 368" stroke="#F0A63C" stroke-width="2" fill="none" marker-end="url(#arr-amb)"/>
+          <text x="634" y="360" fill="#F0A63C" font-size="10.5" font-family="JetBrains Mono, monospace">Board 14</text>
+        </g>
+
+        <!-- ATTENTION HOOKS OVERLAY -->
+        <g class="layer-group" data-group="attn">
+          <rect x="745" y="104" width="250" height="22" rx="4" fill="#F0A63C"/>
+          <text x="756" y="119" fill="#1B1A17" font-size="11" font-weight="800" font-family="JetBrains Mono, monospace">Q/O HOOKS · LAYERS 0 &amp; 1 (from L0)</text>
+
+          <rect x="745" y="288" width="250" height="28" rx="4" fill="#F0A63C"/>
+          <text x="756" y="306" fill="#1B1A17" font-size="11" font-weight="800" font-family="JetBrains Mono, monospace">Q/O HOOKS · LAYERS 14–17 (from L14)</text>
+
+          <path d="M 1020 72 L 1032 72 L 1032 115 L 999 115" stroke="#F0A63C" stroke-width="2" fill="none" marker-end="url(#arr-amb)"/>
+          <path d="M 1020 252 L 1032 252 L 1032 302 L 999 302" stroke="#F0A63C" stroke-width="2" fill="none" marker-end="url(#arr-amb)"/>
+        </g>
+      </svg>
+    </div>
+
+    <div id="arch-caption" class="schematic-caption">
+      <b>Full M3 flow:</b> Every agent writes keys from layers 0, 7, and 14 paired with values and gates from its final layer into three fixed-size boards. When any agent reads, it pulls teammates' earlier writes into four landings (0, 7, 14, and post-norm) and uses its depth-0 and depth-14 reads to steer self-attention inside boundary layers 0–1 and 14–17.
+    </div>
+  </div>
+
+  <!-- Shared Building Block: Projection -->
+  <div class="strip">
+    <h3 style="margin-bottom:8px">The shared building block: the 4-way Projection module <a href="#fn1" class="fn">F1</a></h3>
+    <p style="margin:0; max-width:900px">Almost every learned key generator, gate, and residual in M3 is not a bare linear layer — it is a small <b>Projection</b> module made of four parallel paths added together: one straight linear highway plus three gentle curved branches (using smooth bends that saturate or softly turn on). <b>Why?</b> The three curved branches all start at zero, so at initialization each module acts cleanly and predictably (neutral or set to an exact opening bias like 0.10 or 0.80), yet can still learn sharp, nonlinear switching rules — such as deciding precisely which tokens are worth writing or when a read is trustworthy — without needing a deep multi-layer MLP.</p>
+  </div>
+</section>
+
+<!-- SECTION 2: WRITING -->
+<section id="sec-write">
+  <div class="sec-head">
+    <span class="sec-kicker">Section 2 · The Writer</span>
+    <h2>How an agent packages a token for teammates</h2>
+  </div>
+  <p class="intro-p">As an agent reads its own text token by token, every step from token <b>t</b> to the next token <b>t+1</b> produces one write entry for each of the three boards (depths 0, 7, and 14). Notice the <b>predictive pairing</b>: the <em>key</em> describes what the agent saw <em>before</em> token t+1 (at token t), while the <em>value</em> and <em>gates</em> describe token t+1 and what the full 18-layer model understood after reading it. <b>Why index predictively?</b> Later, when a teammate is partway through a question or an answer and needs to guess the next word, its own current state will match the writer's key — and the board will hand back the exact word and meaning that came next.</p>
+
+  <!-- Mini flow -->
+  <div class="flow">
+    <div class="flow-step">
+      <span class="flow-num">1 · CAPTURE</span>
+      <span class="flow-title">Tap 4 spots in Gemma</span>
+      <span class="flow-desc">Grab hidden states entering layers 0, 7, 14 (at token t), the final layer output (at t+1), and the raw embedding of token t+1.</span>
+    </div>
+    <div class="flow-step">
+      <span class="flow-num">2 · BUILD KEYS</span>
+      <span class="flow-title">Address + history</span>
+      <span class="flow-desc">Project each depth's state to 256 numbers, adding fading traces at depth 0 and exact prior-two-token rails at depths 7 &amp; 14.</span>
+    </div>
+    <div class="flow-step">
+      <span class="flow-num">3 · BUILD VALUES</span>
+      <span class="flow-title">Word + meaning</span>
+      <span class="flow-desc">Combine a learned 640→256 projection of token t+1's embedding with a contextual residual from the final layer.</span>
+    </div>
+    <div class="flow-step hi">
+      <span class="flow-num">4 · DUAL GATES</span>
+      <span class="flow-title">Record vs. mute</span>
+      <span class="flow-desc">Write gate decides how strongly the key enters the board; value gate can mute filler payloads into silent null anchors.</span>
+    </div>
+  </div>
+
+  <div class="card-grid">
+    <article class="part">
+      <div class="part-top">
+        <span class="part-tag">Write keys · 3 depths</span>
+        <span class="part-dim">640 → 256 × 3</span>
+      </div>
+      <h3>Multi-depth semantic addresses <a href="#fn2" class="fn">F2</a></h3>
+      <p>Before layers 0, 7, and 14, the writer normalizes the current hidden state and passes it through a depth-specific Projection block to produce a 256-number address.</p>
+      <div class="why"><b>Why three depths:</b> Layer 0 only sees surface wording, layer 7 sees phrase structure, and layer 14 understands the full passage. Filing a fact under all three lets a teammate match by wording early, by topic mid-network, or by deep context right before answering.</div>
+    </article>
+
+    <article class="part">
+      <div class="part-top">
+        <span class="part-tag">Depth-0 history</span>
+        <span class="part-dim">3 fading traces</span>
+      </div>
+      <h3>Multi-scale fading memory at layer 0 <a href="#fn2" class="fn">F2</a></h3>
+      <p>At layer 0, Gemma hasn't run any self-attention yet, so each hidden state only knows the single current word. M3 runs three causal fading averages over earlier layer-0 states — a fast trace (~2 tokens), a medium trace (~5 tokens), and a slow trace (~12 tokens) — projects each to 256 numbers, and adds them into the depth-0 key.</p>
+      <div class="why"><b>Why it exists:</b> Without history, common words like "in", "of", or "-" produce identical layer-0 keys everywhere and collide constantly. Fading traces let a depth-0 key mean "the word <em>in</em> right after <em>born</em>" instead of just "<em>in</em>".</div>
+    </article>
+
+    <article class="part">
+      <div class="part-top">
+        <span class="part-tag">Depths 7 &amp; 14 rails</span>
+        <span class="part-dim">Heads 12–15 (64 dims)</span>
+      </div>
+      <h3>Exact prior token-pair tracking <a href="#fn2" class="fn">F2</a></h3>
+      <p>Every 256-number key is split into 16 small heads of 16 numbers. At depths 7 and 14, the first 12 heads carry pure semantic context from the transformer, while the last 4 heads receive a direct injection from the exact frozen embeddings of the current token and the token immediately before it.</p>
+      <div class="why"><b>Why it exists:</b> Multi-word answers (like a four-token town name) drift off course if continuation lookups depend only on fuzzy internal guesses. Anchoring 4 heads on the exact last two tokens locks multi-token sequences onto noise-free rails.</div>
+    </article>
+
+    <article class="part">
+      <div class="part-top">
+        <span class="part-tag">Write value · shortcut</span>
+        <span class="part-dim">640 → 256</span>
+      </div>
+      <h3>Learned full-width next-token projection <a href="#fn2" class="fn">F2</a></h3>
+      <p>Every write value starts with the frozen host's full 640-number input embedding of the next token (t+1), mapped down to 256 channels through a learned linear adapter (initialized to pass the first 256 channels straight through).</p>
+      <div class="why"><b>Why a learned map instead of slicing:</b> Simply keeping the first 128 or 256 raw embedding coordinates throws away the rest of the word's identity. A full-width adapter lets the writer rotate and compress whichever parts of the 640-wide vocabulary space matter most into 256 channels.</div>
+    </article>
+
+    <article class="part">
+      <div class="part-top">
+        <span class="part-tag">Write value · context</span>
+        <span class="part-dim">640 → 256 × 3</span>
+      </div>
+      <h3>Deep contextual residual &amp; 256-wide room <a href="#fn2" class="fn">F2</a></h3>
+      <p>Added on top of the next-token shortcut is a depth-specific Projection reading the agent's final normalized hidden state (after all 18 layers). Each write value is 256 channels wide — double the older 128-channel layout.</p>
+      <div class="why"><b>Why add a final-layer residual:</b> A raw word embedding only tells a teammate <em>what word</em> came next, not <em>what it meant in context</em>. Adding a final-layer residual lets the write carry disambiguated meaning, and 256 channels give both the word and its meaning room without overcrowding.</div>
+    </article>
+
+    <article class="part">
+      <div class="part-top">
+        <span class="part-tag">Depth-14 control</span>
+        <span class="part-dim">0..1 scalar gate</span>
+      </div>
+      <h3>Depth-14 frozen-embedding skip gate <a href="#fn2" class="fn">F2</a></h3>
+      <p>At depths 0 and 7, the next-token embedding shortcut always enters the value at full strength. At depth 14, M3 places a learned gate (starting at 0.50, reading the final hidden state) in front of that shortcut before adding the contextual residual.</p>
+      <div class="why"><b>Why gate only depth 14:</b> Shallow boards act like a literal text lookup, where passing the surface word is helpful. Deep boards sometimes need to pass abstract facts or intermediate reasoning signals rather than forcing the reader to echo a literal next token.</div>
+    </article>
+  </div>
+
+  <!-- Dual Gates Deep Dive -->
+  <div class="strip" style="display:flex; flex-direction:column; gap:14px">
+    <div>
+      <h3 style="margin-bottom:6px">Why M3 uses two separate gates on every write: Write Gate vs. Value Gate (Null Anchors) <a href="#fn2" class="fn">F2</a></h3>
+      <p style="margin:0; max-width:900px">Each depth computes two independent 0-to-1 gates from the final hidden state: a <b>write gate</b> (starts near closed at 0.10) that scales how strongly the entry enters the board at all, and a <b>value gate</b> (starts open at 0.80) that scales <em>only the stored value</em>, leaving the key's presence in the board's key ledger intact. Together they let the writer handle three completely different kinds of tokens:</p>
+    </div>
+    <div class="gate-trio">
+      <div class="gate-case">
+        <span class="part-tag">Case A · Useful fact</span>
+        <b style="font-size:16px">Stored at full strength</b>
+        <div class="meter-row"><span class="meter-lbl">Write gate</span><div class="meter-track"><div class="meter-fill" style="width:90%"></div></div><span>High</span></div>
+        <div class="meter-row"><span class="meter-lbl">Value gate</span><div class="meter-track"><div class="meter-fill" style="width:92%"></div></div><span>High</span></div>
+        <p style="margin:0; font-size:13.5px; color:var(--paper-dim)">Key claims its direction in the board and stores the full 256-wide value. A matching query retrieves the fact cleanly.</p>
+      </div>
+      <div class="gate-case anchor">
+        <span class="part-tag">Case B · Boilerplate / filler (Null Anchor)</span>
+        <b style="font-size:16px">Claims the key, stores silence</b>
+        <div class="meter-row"><span class="meter-lbl">Write gate</span><div class="meter-track"><div class="meter-fill" style="width:75%"></div></div><span>High</span></div>
+        <div class="meter-row"><span class="meter-lbl">Value gate</span><div class="meter-track"><div class="meter-fill dim" style="width:6%"></div></div><span>≈ 0</span></div>
+        <p style="margin:0; font-size:13.5px; color:#E8E6E0"><b>The trick:</b> The filler phrase stays registered in the key table with a near-zero payload. If a reader queries on filler, the board actively returns <b>zero</b> instead of extrapolating noise from nearby facts.</p>
+      </div>
+      <div class="gate-case">
+        <span class="part-tag">Case C · Irrelevant token</span>
+        <b style="font-size:16px">Skipped cleanly</b>
+        <div class="meter-row"><span class="meter-lbl">Write gate</span><div class="meter-track"><div class="meter-fill dim" style="width:8%"></div></div><span>Low</span></div>
+        <div class="meter-row"><span class="meter-lbl">Value gate</span><div class="meter-track"><div class="meter-fill dim" style="width:40%"></div></div><span>Any</span></div>
+        <p style="margin:0; font-size:13.5px; color:var(--paper-dim)">Barely enters either ledger, preserving board capacity for informative tokens and deliberate null anchors.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- SECTION 3: THE BOARD -->
+<section id="sec-board">
+  <div class="sec-head">
+    <span class="sec-kicker">Section 3 · The Shared Board</span>
+    <h2>Fixed-size memory that cancels cross-talk</h2>
+  </div>
+  <p class="intro-p">Each of the three depths (0, 7, 14) has its own independent board. The board never stores a growing list of agent messages; instead, it expands every 256-number key into a sharp <b>2,432-coordinate multipole fingerprint</b>, adds all writes into two fixed-size running sums, and solves a least-squares system so overlapping writes cancel each other's interference instead of blurring together.</p>
+
+  <!-- Multipole Interactive Functional Explorer -->
+  <div class="well" style="display:flex; flex-direction:column; gap:18px">
+    <div style="display:flex; justify-content:space-between; align-items:baseline; flex-wrap:wrap; gap:8px">
+      <div>
+        <span class="part-tag">Key expansion · 256 → 2,432 coordinates</span>
+        <h3 style="color:var(--paper); margin-top:4px">How the 16-head multipole match behaves <a href="#fn3" class="fn">F3</a></h3>
+      </div>
+      <span style="font:500 12px/1 var(--mono); color:var(--paper-dim)">16 heads × 16 unit directions</span>
+    </div>
+
+    <p style="margin:0; font-size:15px; color:#E8E6E0; max-width:860px">Before entering the board, every 256-wide key or query is sliced into <b>16 separate heads of 16 numbers</b>, and each head is scaled to unit length so only its direction matters. Inside each head, M3 expands those 16 numbers into both linear (direction) and centered pairwise-product (sharpness) coordinates — 2,432 numbers total across the 16 heads. <b>Why this exact expansion?</b> A naive squared match treats an <em>exact opposite</em> key as a 100% match. M3's multipole map balances the linear and quadratic parts so only genuine positive agreement rings loud, while both unrelated and opposite keys stay quiet.</p>
+
+    <div class="kernel-grid">
+      <!-- Curve SVG -->
+      <div style="background:var(--panel-2); border-radius:5px; padding:16px; display:flex; flex-direction:column; gap:10px">
+        <div style="display:flex; justify-content:space-between; font:700 11px/1 var(--mono); color:var(--paper-dim)">
+          <span>MATCH STRENGTH BY ALIGNMENT</span>
+          <span><span style="color:var(--amber)">■ M3 MULTIPOLE</span> &nbsp; <span style="color:var(--alert)">■ NAIVE SQUARED</span></span>
+        </div>
+        <svg id="kernel-svg" viewBox="0 0 460 226" width="460" height="226" style="width:100%; height:auto; display:block">
+          <!-- gridlines -->
+          <line x1="44" y1="22" x2="440" y2="22" stroke="#3B3A35" stroke-width="1"/>
+          <line x1="44" y1="92" x2="440" y2="92" stroke="#3B3A35" stroke-width="1"/>
+          <line x1="44" y1="162" x2="440" y2="162" stroke="#5A5851" stroke-width="1.5"/>
+          <!-- vertical guides -->
+          <line x1="44" y1="22" x2="44" y2="192" stroke="#3B3A35" stroke-width="1"/>
+          <line x1="242" y1="22" x2="242" y2="192" stroke="#3B3A35" stroke-width="1" stroke-dasharray="3 3"/>
+          <line x1="440" y1="22" x2="440" y2="192" stroke="#3B3A35" stroke-width="1"/>
+          <!-- Y labels -->
+          <text x="36" y="26" fill="#B1AFA8" font-family="JetBrains Mono, monospace" font-size="10" text-anchor="end">100%</text>
+          <text x="36" y="96" fill="#B1AFA8" font-family="JetBrains Mono, monospace" font-size="10" text-anchor="end">50%</text>
+          <text x="36" y="166" fill="#B1AFA8" font-family="JetBrains Mono, monospace" font-size="10" text-anchor="end">0%</text>
+          <!-- X labels -->
+          <text x="44" y="212" fill="#B1AFA8" font-family="JetBrains Mono, monospace" font-size="10" text-anchor="start">Opposite</text>
+          <text x="242" y="212" fill="#B1AFA8" font-family="JetBrains Mono, monospace" font-size="10" text-anchor="middle">Unrelated</text>
+          <text x="440" y="212" fill="#B1AFA8" font-family="JetBrains Mono, monospace" font-size="10" text-anchor="end">Exact match</text>
+          <!-- Curves populated by JS -->
+          <path id="curve-sq" fill="none" stroke="#E0532F" stroke-width="2" stroke-dasharray="5 4"/>
+          <path id="curve-mp" fill="none" stroke="#F0A63C" stroke-width="3"/>
+          <!-- Playhead -->
+          <line id="play-line" x1="242" y1="18" x2="242" y2="192" stroke="#FFFFFF" stroke-width="1.5" stroke-dasharray="2 2"/>
+          <circle id="dot-sq" cx="242" cy="162" r="5" fill="#E0532F"/>
+          <circle id="dot-mp" cx="242" cy="166" r="6" fill="#F0A63C" stroke="#1B1A17" stroke-width="2"/>
+        </svg>
+      </div>
+
+      <!-- Controls + Plain Readout -->
+      <div style="background:var(--panel-2); border-radius:5px; padding:18px; display:flex; flex-direction:column; justify-content:space-between; gap:14px">
+        <div style="display:flex; flex-direction:column; gap:10px">
+          <div style="display:flex; justify-content:space-between; align-items:center">
+            <label for="align-slider" style="font:700 11px/1 var(--mono); letter-spacing:.04em; color:var(--paper-dim); text-transform:uppercase">Query-to-key alignment</label>
+            <span id="align-label" style="font:700 12px/1 var(--mono); color:var(--amber)">Opposite</span>
+          </div>
+          <input id="align-slider" type="range" min="-1" max="1" step="0.05" value="-1">
+          <div class="btn-bar">
+            <button class="btn" data-preset="-1">Opposite</button>
+            <button class="btn" data-preset="0">Unrelated</button>
+            <button class="btn" data-preset="0.5">Partial</button>
+            <button class="btn" data-preset="1">Exact</button>
+          </div>
+        </div>
+
+        <div style="display:flex; flex-direction:column; gap:10px; border-top:1px solid var(--well-line); padding-top:12px">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:10px">
+            <span style="font-size:13.5px; color:var(--paper-dim)">M3 Multipole response</span>
+            <span id="mp-pill" class="verdict-pill">Silent (−3%)</span>
+          </div>
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:10px">
+            <span style="font-size:13.5px; color:var(--paper-dim)">Naive squared response</span>
+            <span id="sq-pill" class="verdict-pill bad">False alarm (+100%)</span>
+          </div>
+          <p id="align-explain" style="margin:2px 0 0; font-size:13.5px; color:#E8E6E0; line-height:1.45"></p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Board Mechanics Cards -->
+  <div class="card-grid two">
+    <article class="part">
+      <div class="part-top">
+        <span class="part-tag">Board storage</span>
+        <span class="part-dim">2432×2432 + 2432×256</span>
+      </div>
+      <h3>Two fixed-size running sums (G and H) <a href="#fn4" class="fn">F4</a></h3>
+      <p>Every write adds into two tables per depth: a <b>key-overlap table (G)</b> recording how written fingerprints relate to one another, and a <b>key-value table (H)</b> pairing each written fingerprint with its value — both weighted by the token's write gate. Nothing is ever overwritten or appended to a growing list.</p>
+      <div class="why"><b>Why running sums:</b> Addition is order-free and associative. Two teams can merge their memories just by adding their G and H tables together, and the board stays the exact same size whether 4 agents or 100 agents wrote to it. Visibility is strictly causal and peer-only: at tick t, an agent only sees teammates' writes from earlier ticks.</div>
+    </article>
+
+    <article class="part">
+      <div class="part-top">
+        <span class="part-tag">Interference removal</span>
+        <span class="part-dim">Ridge least squares</span>
+      </div>
+      <h3>Solving the board instead of averaging <a href="#fn4" class="fn">F4</a></h3>
+      <p>Rather than querying H directly (as in standard linear attention), M3 solves a linear system using G to build the best-fit lookup table W that reconstructs every written value from its written key simultaneously. A tiny adaptive safety cushion (ridge) proportional to G's average diagonal keeps rare directions stable.</p>
+      <div class="why"><b>Why solve:</b> Plain linear attention blurs every partially overlapping key together and lets repeated phrases drown out rare facts. Solving against G automatically decorrelates overlapping keys: if Key A and Key B share 40% of their features, the solver subtracts out the shared cross-talk so querying Key A returns Value A cleanly.</div>
+    </article>
+
+    <article class="part">
+      <div class="part-top">
+        <span class="part-tag">Dual vs. Primal solve</span>
+        <span class="part-dim">Algebraically identical</span>
+      </div>
+      <h3>Fast small-team path, bounded large-team path <a href="#fn4" class="fn">F4</a></h3>
+      <p>Because the multipole fingerprint has 2,432 coordinates, the exact same least-squares answer can be computed two ways. When fewer than 2,432 writes exist on the board, M3 uses the <b>dual form</b> (solving a smaller writes-by-writes similarity matrix). Once writes reach 2,432 or more, it switches to the <b>primal form</b> (solving the fixed 2,432 × 2,432 G table directly).</p>
+      <div class="why"><b>Why support both:</b> Both compute the exact same mathematical lookup (via the push-through identity). Dual is much faster when write counts are small; primal keeps compute and memory bounded when dozens or hundreds of agents write thousands of tokens.</div>
+    </article>
+
+    <article class="part">
+      <div class="part-top">
+        <span class="part-tag">Read yardstick</span>
+        <span class="part-dim">1 scalar per depth</span>
+      </div>
+      <h3>Content-weighted value scale (v_rms) <a href="#fn4" class="fn">F4</a></h3>
+      <p>Alongside G and H, the board tracks a single scalar yardstick measuring the typical magnitude of <b>real, contentful writes</b>. Each write's contribution to this yardstick is weighted by its own value energy, so muted null-anchor tokens (whose value is near zero) do not drag the average down.</p>
+      <div class="why"><b>Why it exists:</b> On read, an agent needs to tell whether a retrieved vector is a strong match or faint background noise — without depending on how many agents wrote to the board or how many filler tokens were muted. Content-weighted v_rms gives a stable, team-size-invariant ruler.</div>
+    </article>
+  </div>
+</section>
+
+<!-- SECTION 4: READING & INJECTION -->
+<section id="sec-read">
+  <div class="sec-head">
+    <span class="sec-kicker">Section 4 · The Reader</span>
+    <h2>From dual-beam query to hidden-state injection</h2>
+  </div>
+  <p class="intro-p">During a forward pass, a reading agent taps the boards at <b>four landings</b>: just before layer 0 (reads Board 0), before layer 7 (reads Board 7), before layer 14 (reads Board 14), and at <b>"post"</b> right after Gemma's final normalization (reads Board 14 a second time immediately before predicting the next word). Every landing runs the same carefully guarded sequence so real hits land strongly while misses stay silent.</p>
+
+  <!-- Read Pipeline Strip -->
+  <div class="flow">
+    <div class="flow-step">
+      <span class="flow-num">1 · TWO BEAMS</span>
+      <span class="flow-title">Query twice, solve once</span>
+      <span class="flow-desc">Fire a history-anchored primary query plus a free second query against the same solved board.</span>
+    </div>
+    <div class="flow-step">
+      <span class="flow-num">2 · FUSE</span>
+      <span class="flow-title">Bilinear beam mixer</span>
+      <span class="flow-desc">Blend both 256-wide reads with a multiplicative cross-beam interaction.</span>
+    </div>
+    <div class="flow-step">
+      <span class="flow-num">3 · MEASURE</span>
+      <span class="flow-title">Soft limit &amp; confidence</span>
+      <span class="flow-desc">Scale hits gently against the board's v_rms ruler; pull misses toward zero.</span>
+    </div>
+    <div class="flow-step">
+      <span class="flow-num">4 · GATE &amp; ERASE</span>
+      <span class="flow-title">Decide &amp; clear guess</span>
+      <span class="flow-desc">Gate by hidden state + match strength, add local bias, and at "post" erase conflicting host guesses.</span>
+    </div>
+    <div class="flow-step hi">
+      <span class="flow-num">5 · EXPAND</span>
+      <span class="flow-title">Project 256 → 640</span>
+      <span class="flow-desc">Map the finished read into all 640 hidden dimensions and add it into Gemma's stream.</span>
+    </div>
+  </div>
+
+  <div class="card-grid">
+    <article class="part">
+      <div class="part-top">
+        <span class="part-tag">Beam 1 · Primary query</span>
+        <span class="part-dim">4 untied projections</span>
+      </div>
+      <h3>Untied read keys with mirrored history <a href="#fn2" class="fn">F2</a></h3>
+      <p>Each of the four landings has its own dedicated Projection to turn the normalized hidden state into a 256-number query — including landing 0, whose read projection is untied from depth 0's write projection. It mirrors the writer's exact history cues: the 3 fading averages at landing 0, and the exact last two tokens in heads 12–15 at landings 7, 14, and "post".</p>
+      <div class="why"><b>Why untie and mirror:</b> Untying lets a question word ask for an answer word even when their surrounding phrasing differs. Mirroring the fading traces and exact prior two tokens guarantees that reader queries speak the exact same multi-token coordinate language as writer keys.</div>
+    </article>
+
+    <article class="part">
+      <div class="part-top">
+        <span class="part-tag">Beam 2 + Mixer</span>
+        <span class="part-dim">2 queries · 128 bottleneck</span>
+      </div>
+      <h3>Dual-beam parallel lookup &amp; bilinear mixer <a href="#fn5" class="fn">F5</a></h3>
+      <p>Every landing simultaneously fires a <b>second independent query</b> (directly from the hidden state, without the history rails) against the <em>same already-solved board</em>. The two retrieved 256-wide values are normalized by the board yardstick, passed through two 256→128 projections, multiplied element-by-element, projected back to 256, and combined with both raw beams.</p>
+      <div class="why"><b>Why two beams:</b> Solving the board is the heavy step; reading a second query from it adds zero board bytes and negligible cost. Two beams let a single token fetch two complementary cues at once (e.g., an entity and an attribute) and cross-check them multiplicatively instead of passively adding them.</div>
+    </article>
+
+    <article class="part">
+      <div class="part-top">
+        <span class="part-tag">Quiet-floor limiter</span>
+        <span class="part-dim">Floor = 0.25 × v_rms</span>
+      </div>
+      <h3>Soft-floored amplitude limiter &amp; confidence <a href="#fn6" class="fn">F6</a></h3>
+      <p>Instead of normalizing every read to unit length, M3 divides the fused read by a smoothed magnitude that never drops below a quiet floor (one quarter of the board's v_rms). The same ratio yields a <b>local confidence score</b> between 0 and 1, plus a per-channel match vector showing which of the 256 channels lit up.</p>
+      <div class="why"><b>Why a soft floor:</b> Plain RMS normalization amplifies faint random noise from a miss up to full volume — blasting garbage into the model on prompt tokens. With a soft floor, strong hits normalize cleanly to ~1, while misses and empty boards smoothly vanish toward zero.</div>
+    </article>
+
+    <article class="part">
+      <div class="part-top">
+        <span class="part-tag">Landing gate &amp; scale</span>
+        <span class="part-dim">Strength 0.10–1.00</span>
+      </div>
+      <h3>Context + match gate &amp; host scale matching <a href="#fn6" class="fn">F6</a></h3>
+      <p>Two Projections vote together on how strongly to listen: one looks at the agent's own hidden state ("do I need outside info here?"), and the other inspects the 256-channel match vector ("did the board actually hit?"). Their combined sigmoid sets read strength between 0.10 and 1.00. Before injection, the read is scaled to match the robust typical magnitude (median absolute value) of that specific Gemma layer's hidden state.</p>
+      <div class="why"><b>Why match host scale dynamically:</b> Gemma's internal activations vary widely in amplitude from layer 0 to layer 14 to post-norm. Measuring each layer's live median magnitude ensures reads always arrive at the right volume for that exact layer without hand-tuned constants.</div>
+    </article>
+
+    <article class="part">
+      <div class="part-top">
+        <span class="part-tag">Local formatting</span>
+        <span class="part-dim">256-dim × 4 landings</span>
+      </div>
+      <h3>Confidence-gated local read bias <a href="#fn7" class="fn">F7</a></h3>
+      <p>Each landing carries a learned 256-number bias vector (initialized to zero) that is multiplied by the local confidence score and the host's layer scale before being added alongside the retrieved value.</p>
+      <div class="why"><b>Why it exists:</b> When an agent receives a real answer from the board, it also needs a consistent formatting signal (such as switching into concise answer mode and stopping cleanly). Without a local bias, readers accidentally piggyback on other requesters' writes for that constant nudge — breaking whenever a requester works alone.</div>
+    </article>
+
+    <article class="part">
+      <div class="part-top">
+        <span class="part-tag">"Post" landing only</span>
+        <span class="part-dim">640 → 256 erase</span>
+      </div>
+      <h3>Match-gated subspace erasure before word choice <a href="#fn7" class="fn">F7</a></h3>
+      <p>At layers 0, 7, and 14, reads are purely additive. At <b>"post"</b> (right after the final norm, right before the vocabulary head), M3 projects the agent's current 640-wide hidden state down into the 256-wide read subspace, scales it by a learned erase gate (driven by both the hidden state and the match vector, times confidence), and <b>subtracts</b> it before expanding back up.</p>
+      <div class="why"><b>Why erase only at "post":</b> Layers 0, 7, and 14 still have transformer blocks downstream to reconcile new evidence with old guesses. At "post", there are no layers left. If Gemma strongly predicts a common continuation on its own (e.g., guessing "Louis" after "Saint-"), simply adding the peer's answer causes a tug-of-war. Confident erasure clears the host's competing guess so the peer's answer wins cleanly; on a miss, confidence is near zero and the host is untouched.</div>
+    </article>
+
+    <article class="part">
+      <div class="part-top">
+        <span class="part-tag">Full-width landing</span>
+        <span class="part-dim">256 → 640 × 4</span>
+      </div>
+      <h3>Full-width read expanders <a href="#fn7" class="fn">F7</a></h3>
+      <p>Finally, each landing maps its finished 256-wide signal through a dedicated learned 256 → 640 linear expander (initialized as identity on the first 256 coordinates, zero elsewhere) and adds it into Gemma's 640-wide residual stream.</p>
+      <div class="why"><b>Why expand to 640:</b> Zero-padding a 256-wide read leaves 60% of Gemma's hidden state and vocabulary projection unreachable. A learned expander lets the compact 256-wide board steer any direction in the full 640-wide representation without enlarging the board itself.</div>
+    </article>
+  </div>
+</section>
+
+<!-- SECTION 5: ATTENTION HOOKS -->
+<section id="sec-attn">
+  <div class="sec-head">
+    <span class="sec-kicker">Section 5 · Attention Steering</span>
+    <h2>KV-clean boundary attention hooks (Q and O only)</h2>
+  </div>
+  <p class="intro-p">Adding a vector into the residual stream tells the frozen model <em>what</em> a teammate knew, but Gemma's frozen self-attention weights still look across the agent's own prompt the exact same way they always did. M3 adds lightweight state-conditioned hooks directly inside self-attention on the <b>six boundary layers</b> — the two earliest layers (<b>0 and 1</b>, driven by the saved depth-0 read) and the four deepest layers (<b>14, 15, 16, and 17</b>, driven by the saved depth-14 read). <a href="#fn8" class="fn">F8</a></p>
+
+  <!-- Visual Q / K / V / O Block -->
+  <div class="well" style="display:flex; flex-direction:column; gap:16px">
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px">
+      <span class="part-tag">Inside a boundary self-attention layer (0–1 or 14–17)</span>
+      <span style="font:500 12px/1 var(--mono); color:var(--paper-dim)">Input: saved read summary (strength × r_scaled, 256 dims)</span>
+    </div>
+
+    <div class="attn-grid">
+      <div class="attn-box hooked">
+        <div style="display:flex; justify-content:space-between; align-items:center">
+          <span class="attn-letter">Q</span>
+          <span class="attn-status">Hooked · Rank 32</span>
+        </div>
+        <b style="font-size:15px">Query projection (q_proj)</b>
+        <p style="margin:0; font-size:13.5px; color:#E8E6E0">A slim bottleneck (256 → 32 → smooth activation → query width) adds a board-conditioned nudge scaled to Q's own live magnitude. <b>Function:</b> redirects <em>where</em> the current token looks inside the agent's own prompt and excerpts.</p>
+      </div>
+
+      <div class="attn-box">
+        <div style="display:flex; justify-content:space-between; align-items:center">
+          <span class="attn-letter">K</span>
+          <span class="attn-status">Untouched · KV-clean</span>
+        </div>
+        <b style="font-size:15px">Key projection (k_proj)</b>
+        <p style="margin:0; font-size:13.5px; color:var(--paper-dim)">Completely untouched. Past tokens' cached attention keys never change, so autoregressive generation reuses Gemma's KV cache with zero recomputation.</p>
+      </div>
+
+      <div class="attn-box">
+        <div style="display:flex; justify-content:space-between; align-items:center">
+          <span class="attn-letter">V</span>
+          <span class="attn-status">Untouched · KV-clean</span>
+        </div>
+        <b style="font-size:15px">Value projection (v_proj)</b>
+        <p style="margin:0; font-size:13.5px; color:var(--paper-dim)">Completely untouched. Past tokens' cached attention values stay frozen and consistent across every decoding step.</p>
+      </div>
+
+      <div class="attn-box hooked">
+        <div style="display:flex; justify-content:space-between; align-items:center">
+          <span class="attn-letter">O</span>
+          <span class="attn-status">Hooked · Rank 32</span>
+        </div>
+        <b style="font-size:15px">Output projection (o_proj)</b>
+        <p style="margin:0; font-size:13.5px; color:#E8E6E0">A matching bottleneck (256 → 32 → smooth activation → 640) adds a scaled nudge to what self-attention writes back. <b>Function:</b> reshapes <em>how</em> attended local context merges with the peer's retrieved fact.</p>
+      </div>
+    </div>
+
+    <div class="schematic-caption" style="margin:0">
+      <b>Why boundary layers only, and why KV-clean?</b> Layers 0–1 govern early alignment between the prompt and raw retrieved clues, while layers 14–17 govern final assembly before word prediction; middle layers 2–13 stay completely unhooked to keep overhead tiny. Because hooks only touch Q and O (which run solely on the current token) and never K or V (which are stored for all past tokens), standard KV-cached decoding stays exact and fast. And because the bottleneck takes the gated read summary as input, an empty board produces an exact zero nudge.
+    </div>
+  </div>
+</section>
+
+<!-- SECTION 6: COMPLETE COMPONENT INDEX -->
+<section id="sec-map">
+  <div class="sec-head">
+    <span class="sec-kicker">Section 6 · Reference</span>
+    <h2>Complete component directory</h2>
+  </div>
+  <p class="intro-p">Every moving part of M3 in one place — where it sits, what flows through it, what problem it solves, and which mathematical footnote specifies it.</p>
+
+  <div class="table-wrap">
+    <table class="t">
+      <thead>
+        <tr>
+          <th scope="col" style="width:20%">Component</th>
+          <th scope="col" style="width:14%">Stage</th>
+          <th scope="col" style="width:17%">Size / Scope</th>
+          <th scope="col" style="width:41%">Function &amp; Why It Exists</th>
+          <th scope="col" style="width:8%">Math</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <th scope="row">Projection block</th>
+          <td class="mono">Shared</td>
+          <td class="mono">Linear + 3 bends</td>
+          <td>Reusable 4-way module for keys, gates, and residuals; starts clean while learning nonlinear switching.</td>
+          <td><a href="#fn1" class="fn">F1</a></td>
+        </tr>
+        <tr>
+          <th scope="row">Depth-0 EMA traces</th>
+          <td class="mono">Write &amp; Read</td>
+          <td class="mono">3 decays · L0</td>
+          <td>Fading averages (~2, ~5, ~12 tokens) so layer-0 keys distinguish phrases instead of colliding on single words.</td>
+          <td><a href="#fn2" class="fn">F2</a></td>
+        </tr>
+        <tr>
+          <th scope="row">Token-pair rails</th>
+          <td class="mono">Write &amp; Read</td>
+          <td class="mono">Heads 12–15 · L7/14/post</td>
+          <td>Injects exact embeddings of the last two tokens into 4 of 16 key heads to keep multi-word answers on track.</td>
+          <td><a href="#fn2" class="fn">F2</a></td>
+        </tr>
+        <tr>
+          <th scope="row">Write value adapter</th>
+          <td class="mono">Write</td>
+          <td class="mono">640 → 256</td>
+          <td>Compresses the full next-token embedding into 256 channels instead of slicing off most of the word's dimensions.</td>
+          <td><a href="#fn2" class="fn">F2</a></td>
+        </tr>
+        <tr>
+          <th scope="row">Contextual residual</th>
+          <td class="mono">Write</td>
+          <td class="mono">640 → 256 × 3</td>
+          <td>Adds final-layer understanding onto the raw word shortcut so writes carry meaning, not just surface tokens.</td>
+          <td><a href="#fn2" class="fn">F2</a></td>
+        </tr>
+        <tr>
+          <th scope="row">Depth-14 skip gate</th>
+          <td class="mono">Write</td>
+          <td class="mono">0..1 gate · L14</td>
+          <td>Lets depth-14 writes dial down the raw next-token shortcut when abstract context should dominate literal words.</td>
+          <td><a href="#fn2" class="fn">F2</a></td>
+        </tr>
+        <tr>
+          <th scope="row">Write gate &amp; Value gate</th>
+          <td class="mono">Write</td>
+          <td class="mono">2 scalars × 3 depths</td>
+          <td>Separates key presence from payload loudness, letting boilerplate act as silent null anchors instead of leaking nearby facts.</td>
+          <td><a href="#fn2" class="fn">F2</a></td>
+        </tr>
+        <tr>
+          <th scope="row">Multipole map</th>
+          <td class="mono">Board</td>
+          <td class="mono">256 → 2,432 (16 heads)</td>
+          <td>Expands unit-length key heads so exact matches score 1 while both unrelated and opposite keys stay near zero.</td>
+          <td><a href="#fn3" class="fn">F3</a></td>
+        </tr>
+        <tr>
+          <th scope="row">Fixed sums G &amp; H + Solve</th>
+          <td class="mono">Board</td>
+          <td class="mono">2432² + 2432×256</td>
+          <td>Order-free, team-size-invariant storage solved by ridge least squares to cancel cross-talk between overlapping keys.</td>
+          <td><a href="#fn4" class="fn">F4</a></td>
+        </tr>
+        <tr>
+          <th scope="row">Content-weighted v_rms</th>
+          <td class="mono">Board</td>
+          <td class="mono">1 scalar × 3 depths</td>
+          <td>Tracks typical loudness of contentful writes (ignoring muted null anchors) as a team-size-invariant read ruler.</td>
+          <td><a href="#fn4" class="fn">F4</a></td>
+        </tr>
+        <tr>
+          <th scope="row">Dual beams &amp; Bilinear mixer</th>
+          <td class="mono">Read</td>
+          <td class="mono">2 queries · rank 128</td>
+          <td>Fires a second free semantic query against the same solved board and fuses both reads multiplicatively.</td>
+          <td><a href="#fn5" class="fn">F5</a></td>
+        </tr>
+        <tr>
+          <th scope="row">Soft limiter &amp; Read gate</th>
+          <td class="mono">Read</td>
+          <td class="mono">Floor 0.25·v_rms · 4×</td>
+          <td>Normalizes strong hits while silencing misses; gates by hidden state + match vector and scales to host layer amplitude.</td>
+          <td><a href="#fn6" class="fn">F6</a></td>
+        </tr>
+        <tr>
+          <th scope="row">Local read bias</th>
+          <td class="mono">Read</td>
+          <td class="mono">256-dim × 4 landings</td>
+          <td>Confidence-gated local offset so answer formatting stays inside the reader rather than borrowing from teammates.</td>
+          <td><a href="#fn7" class="fn">F7</a></td>
+        </tr>
+        <tr>
+          <th scope="row">Post-norm erasure</th>
+          <td class="mono">Read</td>
+          <td class="mono">640 → 256 · "post"</td>
+          <td>Subtracts the matching part of Gemma's own hidden state right before word choice so confident peer facts win cleanly.</td>
+          <td><a href="#fn7" class="fn">F7</a></td>
+        </tr>
+        <tr>
+          <th scope="row">Read expanders</th>
+          <td class="mono">Read</td>
+          <td class="mono">256 → 640 × 4</td>
+          <td>Projects finished reads across all 640 hidden coordinates so the board can steer the entire vocabulary head.</td>
+          <td><a href="#fn7" class="fn">F7</a></td>
+        </tr>
+        <tr>
+          <th scope="row">Boundary Q/O hooks</th>
+          <td class="mono">Attention</td>
+          <td class="mono">Rank 32 · L0–1, L14–17</td>
+          <td>Redirects attention queries and outputs using saved depth-0/14 reads while leaving K and V caches untouched.</td>
+          <td><a href="#fn8" class="fn">F8</a></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<!-- FOOTNOTES: EXACT MATH -->
+<section id="sec-math" class="footnotes">
+  <div class="sec-head">
+    <span class="sec-kicker">Footnotes · Mathematical Specification</span>
+    <h2>Exact formulas &amp; constants</h2>
+  </div>
+  <p class="intro-p">Everything explained functionally above, written down precisely as implemented in <span style="font-family:var(--mono); font-size:14px">VariantTaylorP4Runner</span> (<span style="font-family:var(--mono); font-size:14px">src/shared_board/p4_taylor_variants.py</span> and <span style="font-family:var(--mono); font-size:14px">p4_realistic_runner.py</span>). Host hidden width <span style="font-family:var(--mono); font-size:14px">W_h = 640</span>, key width <span style="font-family:var(--mono); font-size:14px">K = 256</span>, value width <span style="font-family:var(--mono); font-size:14px">V = 256</span>, depths <span style="font-family:var(--mono); font-size:14px">d ∈ {0, 7, 14}</span>, landings <span style="font-family:var(--mono); font-size:14px">ℓ ∈ {"0", "7", "14", "post"}</span>.</p>
+
+  <div class="fn-list">
+    <div id="fn1" class="fn-item">
+      <div class="fn-head"><span class="fn-id">F1</span><span class="fn-title">4-Way Projection Block</span></div>
+      <div class="eq">P(x) = W_base x + b_base + SiLU(W_a x + b_a) + tanh(W_b x + b_b) + softsign(W_c x + b_c)</div>
+      <p class="fn-note">Branches (a, b, c) are initialized to 0. When initialized with target opening probability p₀ (e.g. write_gates p₀ = 0.10, value_gates p₀ = 0.80, d14_frozen_gate p₀ = 0.50, post_erase_gate p₀ = 0.10), W_base = 0 and b_base = log(p₀ / (1 − p₀)).</p>
+    </div>
+
+    <div id="fn2" class="fn-item">
+      <div class="fn-head"><span class="fn-id">F2</span><span class="fn-title">Write Keys, History Traces, Token-Pair Rails, Values &amp; Dual Gates</span></div>
+      <div class="eq">Depth-0 EMA traces (ρ ∈ {0.5, 0.8, 0.92}):
+  x_t = RMSNorm(h_{0, t}),    c_t^(r) = ρ_r · c_{t-1}^(r) + (1 − ρ_r) · x_{t-1},    c_0^(r) = 0
+  a_{0, t} = write_keys[0](x_t) + Σ_r W_{ema, r} c_t^(r)                              ∈ R^256
+
+Depth-7 &amp; Depth-14 token-pair rails (heads 12..15 = coordinates 192..255):
+  e_1 = RMSNorm(E(tok_t)),    e_2 = RMSNorm(E(tok_{t-1}))
+  a_{d, t} = write_keys[d](RMSNorm(h_{d, t}))
+  a_{d, t}[192:256] ← a_{d, t}[192:256] + W_{tok1, d} e_1 + W_{tok2, d} e_2           ∈ R^256
+
+Write values &amp; dual gates (at step t predicting tok_{t+1}, with h_fin = RMSNorm(h_{last, t+1})):
+  f = write_val_proj(E(tok_{t+1}))                                                    ∈ R^256
+  f_d = σ(d14_frozen_gate(h_fin)) · f    if d = 14,   else f
+  v_d = (f_d + residuals_d(h_fin)) · σ(value_gates_d(h_fin))                          ∈ R^256
+  g_d = σ(write_gates_d(h_fin))                                                       ∈ (0, 1)</div>
+      <p class="fn-note">On read, Beam 1 applies the identical EMA recurrence at landing "0" (with untied read_keys["0"] and read_keys_ema0) and the identical token-pair rail addition at landings "7", "14", and "post" (with W_tok1_read, W_tok2_read, using the reader's current token e_1 and previous token e_2). write_val_proj (640 → 256) starts as [I_256, 0].</p>
+    </div>
+
+    <div id="fn3" class="fn-item">
+      <div class="fn-head"><span class="fn-id">F3</span><span class="fn-title">Centered Multipole Feature Map &amp; Exact Kernel (Interactive Arithmetic Check)</span></div>
+      <div class="eq">Split a ∈ R^256 into G = 16 heads u_g ∈ R^{d'} (d' = 16). Normalize û_g = u_g / (‖u_g‖₂ + ε), r_g = ‖û_g‖₂².
+Per head:  φ_g(a) = (1 / √31) · [ û_g,  û_g² − (r_g / 16)·1,  √2 · (û_{g,i} û_{g,j})_{1 ≤ i &lt; j ≤ 16} ]  ∈ R^152
+Concatenate all 16 heads → φ(a) ∈ R^{2432}, with ‖φ(a)‖₂ = 1 whenever all heads are nonzero.
+
+Exact inner product with head cosines c_g = û_g(q)ᵀ û_g(k):
+  φ(q)ᵀ φ(k) = (1 / 16) Σ_{g=1}^{16} (16 c_g² + 16 c_g − r_{q,g} r_{k,g}) / 31
+For unit heads (r_q = r_k = 1):   K(c) = (16 c² + 16 c − 1) / 31
+  K(1) = 1.0000,   K(0) = −1/31 ≈ −0.0323,   K(−1) = −1/31 ≈ −0.0323,   E_{uniform}[K] = 0.</div>
+      <div style="background:var(--panel-2); border-radius:5px; padding:14px 16px; display:flex; flex-direction:column; gap:10px">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:12px">
+          <label for="cslider" style="font:700 11px/1 var(--mono); letter-spacing:.04em; color:var(--paper-dim)">WORKED ARITHMETIC · DRAG COSINE c</label>
+          <span style="font:700 20px/1 var(--mono); color:var(--amber); font-variant-numeric:tabular-nums">K(c) = <span id="kval"></span></span>
+        </div>
+        <input id="cslider" type="range" min="-1" max="1" step="0.05" value="0.5">
+        <div id="worked" style="font:400 13px/1.55 var(--mono); color:var(--paper-dim); font-variant-numeric:tabular-nums"></div>
+      </div>
+    </div>
+
+    <div id="fn4" class="fn-item">
+      <div class="fn-head"><span class="fn-id">F4</span><span class="fn-title">Primal Sums, Ridge Least Squares, Dual Equivalence &amp; Content-Weighted v_rms</span></div>
+      <div class="eq">Primal running sums (FP64, per depth d, over peer writes from earlier ticks):
+  G_d = Σ_i g_{d,i} φ(k_{d,i}) φ(k_{d,i})ᵀ  ∈ R^{2432 × 2432},      H_d = Σ_i g_{d,i} φ(k_{d,i}) v_{d,i}ᵀ  ∈ R^{2432 × 256}
+
+Adaptive trace-scaled ridge &amp; Cholesky solve:
+  λ_d = 10⁻⁴ · max(tr(G_d) / 256, 10⁻¹²)
+  (G_d + λ_d I) W_d = H_d    ⇒    read value  r = φ(q)ᵀ W_d
+
+Algebraically identical dual form (used automatically when write count W &lt; 2432):
+  K_{ij} = φ(k_i)ᵀ φ(k_j),    S = D_√g K D_√g + λ_d I,    S w = D_√g V,    C = D_√g w
+  r = k_qᵀ C    (exact push-through identity: W_d = Φᵀ C)
+
+Content-weighted value yardstick (singleton_fix = True):
+  e_i = mean(v_i²),    v_rms = √( (Σ_i g_i e_i²) / max(Σ_i g_i e_i, 10⁻¹²) )</div>
+      <p class="fn-note">Because e_i² weights each write by its own squared value energy, null-anchor writes with v_i ≈ 0 contribute ~0 to both numerator and denominator of v_rms.</p>
+    </div>
+
+    <div id="fn5" class="fn-item">
+      <div class="fn-head"><span class="fn-id">F5</span><span class="fn-title">Dual-Beam Read &amp; Bilinear Cross-Beam Mixer</span></div>
+      <div class="eq">q_2 = read_keys_b2[ℓ](RMSNorm(h)),      v_1 = φ(q_1)ᵀ W_d,      v_2 = φ(q_2)ᵀ W_d
+denom = v_rms + 10⁻⁶
+bi = beam_out[ℓ]( beam_u1[ℓ](v_1 / denom) ⊙ beam_u2[ℓ](v_2 / denom) ) · denom     (bottleneck width r_bi = 128)
+v = v_1 + beam2_scale[ℓ] · v_2 + bi                                              (beam2_scale init = 0.25)</div>
+      <p class="fn-note">When the board is empty, v_1 = v_2 = 0 so bi = 0 and v = 0 identically. beam_u1, beam_u2 (256 → 128) and beam_out (128 → 256) have no bias.</p>
+    </div>
+
+    <div id="fn6" class="fn-item">
+      <div class="fn-head"><span class="fn-id">F6</span><span class="fn-title">Soft-Floored Amplitude Limiter, Local Confidence, Read Gate &amp; Host Scale</span></div>
+      <div class="eq">v_sq_mean = mean(v²),      floor_sq = (0.25 · denom)²
+r_scaled  = v / √(v_sq_mean + floor_sq + 10⁻¹²)
+r_conf_sq = v_sq_mean / (v_sq_mean + floor_sq + 10⁻¹²)                           ∈ [0, 1)
+
+match    = |v| / denom                                                           ∈ R^256
+gate     = σ(read_gates[ℓ](RMSNorm(h)) + match_gates[ℓ](match))                  ∈ (0, 1)
+strength = 0.10 + 0.90 · gate                                                    ∈ [0.10, 1.00]
+scale    = 1.4826 · median(|h|)                                                  (detached, per token)</div>
+      <p class="fn-note">The factor 1.4826 converts median absolute deviation (MAD) to the standard deviation of a Gaussian, making scale insensitive to outlier channels in Gemma's hidden state.</p>
+    </div>
+
+    <div id="fn7" class="fn-item">
+      <div class="fn-head"><span class="fn-id">F7</span><span class="fn-title">Local Read Bias, Post-Norm Subspace Erasure &amp; Full-Width Read Expansion</span></div>
+      <div class="eq">bias_term = r_conf_sq · read_bias[ℓ] · scale                                     ∈ R^256
+
+At landings ℓ ∈ {"0", "7", "14"}:
+  inner = strength · (r_scaled · scale + bias_term)
+
+At landing ℓ = "post" (after final RMSNorm):
+  damp  = σ(post_erase_gate([RMSNorm(h), match])) · r_conf_sq                    ∈ [0, 1)
+  inner = strength · (r_scaled · scale + bias_term − damp · post_erase_proj(h))
+
+Residual-stream injection:
+  h' = h + read_expand[ℓ](inner)                                                 ∈ R^640</div>
+      <p class="fn-note">post_erase_proj (640 → 256) and read_expand[ℓ] (256 → 640) are bias-free linear maps initialized as identity on coordinates 0..255 and zero elsewhere. When v = 0, r_scaled = 0 and r_conf_sq = 0, so bias_term = 0, damp = 0, and h' = h identically.</p>
+    </div>
+
+    <div id="fn8" class="fn-item">
+      <div class="fn-head"><span class="fn-id">F8</span><span class="fn-title">KV-Clean Boundary Self-Attention Q/O Hooks</span></div>
+      <div class="eq">Saved read summaries:
+  s_0 = (strength · r_scaled) at landing "0"   → feeds Gemma layers 0, 1
+  s_2 = (strength · r_scaled) at landing "14"  → feeds Gemma layers 14, 15, 16, 17
+
+Inside each hooked layer i, for projection p ∈ {q_proj, o_proj} with output out:
+  δ_p = W_{up, i, p}( SiLU( W_{down, i, p}(s) ) )                                (rank = 32, no bias)
+  scale_out = 1.4826 · median(|out|)                                             (detached, per token)
+  out' = out + δ_p · scale_out</div>
+      <p class="fn-note">k_proj and v_proj have no hooks. Because W_down and W_up are bias-free and SiLU(0) = 0, an empty board (s = 0) gives δ_p = 0 and out' = out identically.</p>
+    </div>
+  </div>
+
+  <p style="margin:8px 0 0; font-size:13.5px; color:var(--ink-soft)">Source code: <span style="font-family:var(--mono)">src/shared_board/p4_taylor_variants.py</span> (<span style="font-family:var(--mono)">VariantTaylorP4Runner</span> with <span style="font-family:var(--mono)">kernel_mode="multipole", null_anchor_gate=True, loreft_screen1=True, singleton_fix=True, screen3_multitoken=True, value_width=256, p3_qo_multibeam=True</span>) and <span style="font-family:var(--mono)">src/shared_board/p4_realistic_runner.py</span>.</p>
+</section>
+
+</div>
+
+<script>
+// 1. Interactive Architecture Schematic Filter
+(function () {
+  const btns = document.querySelectorAll('.btn[data-mode]');
+  const groups = document.querySelectorAll('#arch-svg .layer-group');
+  const caption = document.getElementById('arch-caption');
+  const texts = {
+    all: '<b>Full M3 flow:</b> Every agent writes keys from layers 0, 7, and 14 paired with values and gates from its final layer into three fixed-size boards. When any agent reads, it pulls teammates\u2019 earlier writes into four landings (0, 7, 14, and post-norm) and uses its depth-0 and depth-14 reads to steer self-attention inside boundary layers 0\u20131 and 14\u201317.',
+    write: '<b>Write path:</b> Keys come from hidden states entering layers 0, 7, and 14 (enriched with 3 fading traces at depth 0 and the exact last two tokens at depths 7 & 14). Values and both gates come from the final layer and next-token embedding, filing predictive key-value pairs into all three boards.',
+    board: '<b>Shared board:</b> Three independent fixed-size boards (depths 0, 7, 14). Each expands 256-wide keys into 2,432 multipole coordinates, sums writes into G and H regardless of arrival order, tracks content-weighted v_rms, and solves a ridge least-squares system over peers\u2019 earlier writes to cancel cross-talk.',
+    read: '<b>Read &amp; inject path:</b> At landings 0, 7, 14, and "post" (which reads Board 14 a second time), each agent fires two parallel beams, fuses them bilinearly, applies soft-floored confidence gating, scales to the host layer\u2019s amplitude, erases conflicting guesses at "post", and expands 256 \u2192 640 into Gemma\u2019s residual stream.',
+    attn: '<b>Boundary Q/O attention hooks:</b> Saved depth-0 reads nudge query and output projections in layers 0 and 1; saved depth-14 reads nudge query and output projections in layers 14\u201317 via rank-32 bottlenecks. Keys and values stay untouched so KV-caching works unchanged.'
+  };
+  btns.forEach(btn => {
+    btn.addEventListener('click', () => {
+      const mode = btn.dataset.mode;
+      btns.forEach(b => b.classList.toggle('active', b === btn));
+      groups.forEach(g => {
+        const match = mode === 'all' || g.dataset.group === mode;
+        g.style.opacity = match ? '1' : '0.16';
+        g.style.transition = 'opacity 140ms ease';
+      });
+      caption.innerHTML = texts[mode];
+    });
+  });
+})();
+
+// 2. Multipole Visual Explorer (Section 3, plain functional view)
+(function () {
+  const slider = document.getElementById('align-slider');
+  const presets = document.querySelectorAll('.btn[data-preset]');
+  const curveMp = document.getElementById('curve-mp');
+  const curveSq = document.getElementById('curve-sq');
+  const playLine = document.getElementById('play-line');
+  const dotMp = document.getElementById('dot-mp');
+  const dotSq = document.getElementById('dot-sq');
+  const alignLabel = document.getElementById('align-label');
+  const mpPill = document.getElementById('mp-pill');
+  const sqPill = document.getElementById('sq-pill');
+  const explain = document.getElementById('align-explain');
+
+  const xOf = c => 44 + ((c + 1) / 2) * (440 - 44);
+  const yOf = k => 162 - k * (162 - 22);
+  const kMp = c => (16 * c * c + 16 * c - 1) / 31;
+  const kSq = c => c * c;
+
+  // Build static SVG curves once
+  let dMp = '', dSq = '';
+  for (let i = 0; i <= 80; i++) {
+    const c = -1 + (2 * i) / 80;
+    const x = xOf(c).toFixed(1);
+    dMp += (i ? ' L ' : 'M ') + x + ' ' + yOf(kMp(c)).toFixed(1);
+    dSq += (i ? ' L ' : 'M ') + x + ' ' + yOf(kSq(c)).toFixed(1);
+  }
+  curveMp.setAttribute('d', dMp);
+  curveSq.setAttribute('d', dSq);
+
+  function renderAlign() {
+    const c = Number(slider.value);
+    const mp = kMp(c);
+    const sq = kSq(c);
+    const x = xOf(c).toFixed(1);
+
+    playLine.setAttribute('x1', x);
+    playLine.setAttribute('x2', x);
+    dotMp.setAttribute('cx', x);
+    dotMp.setAttribute('cy', yOf(mp).toFixed(1));
+    dotSq.setAttribute('cx', x);
+    dotSq.setAttribute('cy', yOf(sq).toFixed(1));
+
+    presets.forEach(b => b.classList.toggle('active', Math.abs(Number(b.dataset.preset) - c) < 0.001));
+
+    const pct = v => (v >= 0 ? '+' : '\u2212') + Math.abs(Math.round(v * 100)) + '%';
+
+    if (c <= -0.75) {
+      alignLabel.textContent = 'Opposite direction';
+      mpPill.className = 'verdict-pill';
+      mpPill.textContent = 'Silent (' + pct(mp) + ')';
+      sqPill.className = 'verdict-pill bad';
+      sqPill.textContent = 'False alarm (' + pct(sq) + ')';
+      explain.textContent = 'An opposite key points the exact wrong way. A naive squared match mistakenly fires at full strength, while M3\u2019s multipole match stays completely quiet.';
+    } else if (c < -0.15) {
+      alignLabel.textContent = 'Opposing / mismatched';
+      mpPill.className = 'verdict-pill';
+      mpPill.textContent = 'Suppressed (' + pct(mp) + ')';
+      sqPill.className = 'verdict-pill bad';
+      sqPill.textContent = 'Rebounding (' + pct(sq) + ')';
+      explain.textContent = 'As keys point away from each other, the naive squared curve starts rising back up. M3 keeps the entire negative half suppressed below zero.';
+    } else if (c <= 0.15) {
+      alignLabel.textContent = 'Unrelated (perpendicular)';
+      mpPill.className = 'verdict-pill';
+      mpPill.textContent = 'Silent (' + pct(mp) + ')';
+      sqPill.className = 'verdict-pill';
+      sqPill.textContent = 'Silent (' + pct(sq) + ')';
+      explain.textContent = 'Two unrelated keys share no direction. Both curves stay quiet, so unrelated facts on the board do not answer.';
+    } else if (c < 0.85) {
+      alignLabel.textContent = 'Partial overlap';
+      mpPill.className = 'verdict-pill hit';
+      mpPill.textContent = 'Moderate (' + pct(mp) + ')';
+      sqPill.className = 'verdict-pill';
+      sqPill.textContent = 'Weaker (' + pct(sq) + ')';
+      explain.textContent = 'Positive agreement turns on smoothly and rises sharply as alignment tightens, letting closely related keys contribute while distant ones fade out.';
+    } else {
+      alignLabel.textContent = 'Exact match';
+      mpPill.className = 'verdict-pill hit';
+      mpPill.textContent = 'Full hit (' + pct(mp) + ')';
+      sqPill.className = 'verdict-pill hit';
+      sqPill.textContent = 'Full hit (' + pct(sq) + ')';
+      explain.textContent = 'When query and key align, all 16 heads ring at full strength, retrieving the stored value cleanly.';
+    }
+  }
+
+  slider.addEventListener('input', renderAlign);
+  presets.forEach(b => b.addEventListener('click', () => {
+    slider.value = b.dataset.preset;
+    renderAlign();
+  }));
+  renderAlign();
+})();
+
+// 3. Footnote F3 Worked Arithmetic Calculator (4dp live)
+(function () {
+  const s = document.getElementById('cslider');
+  const worked = document.getElementById('worked');
+  const kval = document.getElementById('kval');
+  const f = x => x.toFixed(4);
+  function draw() {
+    const c = Number(s.value);
+    const sq = 16 * c * c;
+    const lin = 16 * c;
+    const k = (sq + lin - 1) / 31;
+    const signLin = lin >= 0 ? ' + ' + f(lin) : ' \u2212 ' + f(Math.abs(lin));
+    worked.textContent = 'K(' + c.toFixed(2) + ') = (16\u00b7(' + c.toFixed(2) + ')\u00b2 + 16\u00b7(' + c.toFixed(2) + ') \u2212 1) / 31 = (' + f(sq) + signLin + ' \u2212 1.0000) / 31';
+    kval.textContent = f(k);
+  }
+  s.addEventListener('input', draw);
+  draw();
+})();
+</script>
+</body>
+</html>
