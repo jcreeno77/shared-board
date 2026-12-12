@@ -6,11 +6,14 @@ import argparse
 import json
 from pathlib import Path
 import random
+import sys
 
 import torch
 from transformers import AutoTokenizer, Gemma3ForCausalLM
 
 from shared_board.data.p4_realistic_eval import evaluate, load_bank
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from train import PRESETS, build_runner, set_adapter_train_mode
 
 

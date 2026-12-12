@@ -1,5 +1,6 @@
 """Commutative MesaNet + Block-Taylor multipole shared-state board for frozen LLMs."""
 
+from shared_board.board import SharedBoard
 from shared_board.p4_realistic_runner import (
     DEFAULT_READ_LIMITER_TAU,
     DEPTHS,
@@ -32,6 +33,7 @@ __all__ = [
     "P4Runner",
     "RIDGE",
     "SHAPE",
+    "SharedBoard",
     "Stream",
     "TAYLOR_GROUPS",
     "TAYLOR_TAU",

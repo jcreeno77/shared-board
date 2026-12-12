@@ -13,6 +13,7 @@ checkpoints/
 *.safetensors
 *.jsonl
 !docs/**/*.jsonl
+!data/sample_*.jsonl
 .DS_Store
 .env
 .env.*
