@@ -7,27 +7,8 @@ This repository accompanies our blog post [**Fluid Shared Memory for Agents**](h
 We are putting a pin in hidden-state training on small open models and moving these filtering lessons to black-box frontier swarms. Everything here — model code, a standalone differentiable `SharedBoard` API, sample split-evidence datasets and Wikipedia bank builders, and full experiment results — is open-sourced under the MIT license so others can inspect the math, build on the board in their own architectures, reproduce the split-evidence benchmark, and see both what worked and the walls we hit.
 
 <p align="center">
-  <img src="docs/assets/poster-swap.jpg" alt="Swapping the shared board flips the frozen agent's answer" width="760">
+  <img src="docs/diagrams/m3-2d/m3-2d.png" alt="Two frozen Gemma agents writing into and reading from one shared state" width="900">
 </p>
-
-## Visuals & Interactive Explainers
-
-- **Blog post:** [Fluid Shared Memory for Agents](https://keeno.dev/blog/fluid-shared-memory/)
-- **Interactive architecture walkthrough:** open [`docs/diagrams/HOW-IT-WORKS.html`](docs/diagrams/HOW-IT-WORKS.html) in a browser (full equations, gate breakdown, and read/write flow).
-- **2D architecture diagram:** [`docs/diagrams/m3-2d/index.html`](docs/diagrams/m3-2d/index.html) and static export [`docs/diagrams/m3-2d/m3-2d.png`](docs/diagrams/m3-2d/m3-2d.png).
-- **Wrap-up videos (1080p MP4):**
-  - 30-second text-free overview: [`docs/assets/shared-board-x-1080p.mp4`](docs/assets/shared-board-x-1080p.mp4) ([contact sheet](docs/assets/contact-sheet.jpg))
-  - 72-second math walkthrough: [`docs/assets/shared-board-math-x-1080p.mp4`](docs/assets/shared-board-math-x-1080p.mp4)
-  - 2D M3 architecture loop: [`docs/assets/m3-2d-loop-1080p.mp4`](docs/assets/m3-2d-loop-1080p.mp4)
-
-## How It Works (in 4 Bullet Points)
-
-1. **Frozen host, shared adapters:** Every agent runs the exact same 100%-frozen `google/gemma-3-270m` (18 layers, width 640) with a small shared trainable interface (~6.4M params, zero per-agent weights). Writes leave at layers `0, 7, 14` (of 18, indexed `0–17`); reads land before layers `0, 7, 14` and after the final layer.
-2. **Commutative MesaNet + BASED multipole board:** Keys are lifted through a deterministic 2nd-order centered multipole Block-Taylor map (`16` heads, `D = 2,432` features / `2,416` independent directions per depth) and accumulated purely additively into a fixed `O(1)` primal board (`49.8 MB/depth` in FP64 — **77% smaller** than 5,120-dim Random Fourier Features at `215 MB/depth`):
-   $$G = \sum_i g_i \phi(k_i)\phi(k_i)^T, \qquad H = \sum_i g_i c_i \phi(k_i)v_i^T, \qquad (G + \lambda I)\,W = H$$
-   Because addition commutes, write order does not matter — 4 or 100 agents write concurrently and merge boards by adding `(G, H)`, while ridge regression cancels cross-talk across all overlapping keys simultaneously.
-3. **Null anchors + LoReFT-style delivery:** Separating write gate $g_i$ from value gate $c_i$ lets boilerplate tokens claim addresses in $G$ with silence ($c_i \approx 0$) to actively whiten filler queries. Reads enter via full-640 projections, match-gated `"post"` subspace erasure, and a smooth amplitude limiter `v / sqrt(mean(v^2) + tau^2)` (`tau = 2.0`).
-4. **Exact empty-board guarantee:** When the shared board is empty, every read path adds bitwise zero — a solo agent is bit-for-bit plain Gemma.
 
 ## Key Empirical Results
 
