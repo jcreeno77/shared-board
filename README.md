@@ -1,10 +1,10 @@
 # shared-board
 
-**Commutative MesaNet + Block-Taylor multipole shared-state memory for frozen multi-agent language models.**
+**Fixed-size shared-state memory for frozen multi-agent language models — `TokenSlotBank` (10.52 MiB causal slot board up to 512 agents) and commutative MesaNet + Block-Taylor ridge boards.**
 
-This repository accompanies our blog post [**Fluid Shared Memory for Agents**](https://keeno.dev/blog/fluid-shared-memory/) on training a shared hidden-state memory layer ("board") wired directly into frozen copies of `google/gemma-3-270m`. Multiple isolated agents write key–value traces into a fixed-size, order-free 2D board on every token prediction and read teammates' facts directly back into their own hidden layers — with zero text messages exchanged.
+This repository accompanies our blog post [**Fluid Shared Memory for Agents**](https://keeno.dev/blog/fluid-shared-memory/) on training a shared hidden-state memory layer ("board") wired directly into frozen copies of `google/gemma-3-270m`. Multiple isolated agents write key–value traces into a fixed-size board without exchanging text messages, and read teammates' facts directly back into their own hidden layers.
 
-We are putting a pin in hidden-state training on small open models and moving these filtering lessons to black-box frontier swarms. Everything here — model code, a standalone differentiable `SharedBoard` API, sample split-evidence datasets and Wikipedia bank builders, and full experiment results — is open-sourced under the MIT license so others can inspect the math, build on the board in their own architectures, reproduce the split-evidence benchmark, and see both what worked and the walls we hit.
+Everything here — both the original commutative MesaNet + Block-Taylor `SharedBoard` (`49.8 MB/depth` FP64) and the follow-up **`TokenSlotBank` (`v8.2` / `v8.3`, `10.52 MiB` BF16 total, `2.34M` params, 100% causal streaming)** that broke the large-`N` rank ceiling up to `N = 128..512` agents and unlocked autonomous single-stream multi-hop chaining — is open-sourced under the MIT license alongside standalone CPU demos, unit tests, split-evidence datasets, and full experiment reports.
 
 <p align="center">
   <img src="docs/diagrams/m3-2d/m3-2d.png" alt="Two frozen Gemma agents writing into and reading from one shared state" width="900">
@@ -16,10 +16,12 @@ Full tables and caveats live in [`docs/results/`](docs/results/) and [`docs/ENGI
 
 | Experiment | Metric | Result | Details |
 | --- | --- | --- | --- |
+| **`TokenSlotBank v8.2` (10.52 MiB BF16, 100% causal)** | 64-board open-vocab `N=128` + zero-shot `N=256/512` | **80.5%** STD / **83.6%** BUR at `N=128` (`0/128` zero/donor, 100% exact spelling); **67.6–74.9 ms** flat (`59.3×` faster than full context at `N=256`); **34.4%/31.2%** at `N=512` | [Report 05](docs/results/05-token-slot-bank-n128-to-n512.md) |
+| **`TokenSlotBank v8.3` (+29m multi-turn & code ft)** | Unbroken single-stream 2-hop + unseen codebase 2-hop (`N=4..128`) | **87.5%** flat bio single-stream (`0% → 87.5%`, tag cosine `0.98 → 0.02`); **100%** unseen codebase Hop-1 filenames & **68.8%–75.0%** single-stream 2-hop; **80.5%/82.8%** 64b `N=128` (`0/128` zero) | [Report 05](docs/results/05-token-slot-bank-n128-to-n512.md) |
 | **LoReFT + Null-Anchor Multipole (`u5000`)** | Held-out split-evidence passage TEST (14,325 eps) | **96.28%** remote / **92.76%** both-correct (`0.00%` empty, `0.25%` donor) | [Report 01](docs/results/01-loreft-null-anchor-test.md) |
 | **Board-Swap Causal Proof** | Held-out swapped pairs (14,298 pairs) | **96.27%** followed replacement board | [Report 01](docs/results/01-loreft-null-anchor-test.md) |
 | **M3 Multibeam (`vw256 + P3`, `u1500`)** | DEV screen + `SINGLETON` recovery | **95.90%** DEV / **96.48%** `SINGLETON` (`0.00%` controls) | [Report 02](docs/results/02-m3-multibeam-screen.md) |
-| **Large-N Write-Load Sweep** | Fixed `N=32`, capping distractor writes `2,087 → 512 → 0` | **`0/8 → 2/8 → 4/8`** (rank-ceiling saturation isolated) | [Report 03](docs/results/03-write-load-saturation.md) |
+| **Large-N Write-Load Sweep (`M3` ridge wall)** | Fixed `N=32`, capping distractor writes `2,087 → 512 → 0` | **`0/8 → 2/8 → 4/8`** (rank-ceiling saturation isolated) | [Report 03](docs/results/03-write-load-saturation.md) |
 | **7-Agent Coding Work-Trace Ablation** | Deleting all teammates' writes (`own_only` vs `real`) | **`76.66%` vs `71.42%`** (Drag-Trials), **`70.08%` vs `67.04%`** (Go); write gate saturated to `0.987` | [Report 04](docs/results/04-work-trace-self-memory-ablation.md) |
 
 ## Quickstart (CPU — Zero Downloads)
@@ -29,11 +31,13 @@ Requires Python 3.11+ and [`uv`](https://docs.astral.sh/uv/) (or `pip`).
 ```bash
 uv sync --extra dev
 
-# 1. Run the 5-second CPU board-mechanics demo (commutativity, ridge vs naive sum,
-#    null-anchor whitening, empty-board zero guarantee, and rank-ceiling saturation):
+# 1. Run the 5-second CPU demos:
+#    (a) Commutative ridge board mechanics (M3):
 uv run python examples/board_mechanics_demo.py
+#    (b) Causal streaming TokenSlotBank (v8.2 / v8.3, 10.52 MiB BF16, Fermi-Dirac waterfill, priority eviction, KV parity):
+uv run python examples/token_slot_bank_demo.py
 
-# 2. Run the CPU unit & FP64 parity test suite:
+# 2. Run the full CPU unit & parity test suite:
 uv run pytest -q
 ```
 
@@ -93,15 +97,16 @@ uv run python scripts/eval_swap.py \
 
 ### 3. Open Research Problems to Pick Up
 
-If you want to push this line further, [`docs/ENGINEERING_NOTES.md`](docs/ENGINEERING_NOTES.md) details the three main walls we hit:
-1. **Selective write filtering & gate regularization:** On long coding traces, the write gate saturated to `0.987` across noisy logs and authored edits alike. Adding explicit sparsity / write-budget penalties or advantage-weighted write gates is wide open.
-2. **Scaling past the 2,416-direction rank ceiling:** Fixed `O(1)` bytes solve storage scaling, not interference scaling once unfiltered writes exceed `2,416` directions (`N=32..100`). Hierarchical boards, learned eviction/decay, or sparse routing into multiple sub-boards could break that ceiling.
-3. **Transfer beyond narrow tasks and frozen small models:** Training on broader multi-agent tasks (or applying the same write-filtering and cross-talk lessons to external text/tool memories for frontier black-box models).
+[`docs/ENGINEERING_NOTES.md`](docs/ENGINEERING_NOTES.md) details both the walls `TokenSlotBank` broke (selective write gating via Fermi-Dirac waterfilling, scaling past `2,416` directions to `N = 128..512`, and autonomous single-stream tag reset) and what remains wide open:
+1. **Mounting `TokenSlotBank` onto real coding backbones:** Moving from frozen 270M Gemma to a 1.5B–7B coding host (`Qwen2.5-Coder`, `Gemma 3`, etc.) so agents author and verify multi-file patches graded by real test suites.
+2. **Deeper single-pass latent multi-hop:** Autonomous two-turn streaming already hits `68.8%–87.5%` at `N = 128`, while unconfounded single-pass latent chaining (without emitting the intermediate symbol) is at `12.5%–18.8%`.
+3. **Subword-boundary & real-repo temporal eviction:** Handling SentencePiece leading-space boundary mismatches and explicit stale-commit superseding on long-lived coding swarms.
 
 ## Repository Layout
 
 ```text
 src/shared_board/
+  token_slot_bank.py           # Causal streaming TokenSlotBank v8.2/v8.3 (10.52 MiB BF16, Fermi-Dirac gate, priority eviction, tag reset)
   board.py                     # Standalone differentiable SharedBoard API (write, merge, solve, read)
   ridge_primitives.py          # Core FP64 dual/ridge primitives & ResidualProjection
   p4_realistic_runner.py       # Frozen Gemma multi-depth hook runner & smooth limiter
@@ -121,14 +126,16 @@ scripts/
   eval_swap.py                 # Real / zero / donor / swap / ablation evaluator
 examples/
   board_mechanics_demo.py      # Fast CPU demo of commutativity, cross-talk, null anchors, empty-zero, saturation
+  token_slot_bank_demo.py      # Fast CPU demo of TokenSlotBank (10.52 MiB, waterfilling, priority eviction, KV parity)
 tests/
+  test_token_slot_bank.py      # TokenSlotBank unit, empty-board parity, priority eviction, and KV-cache tag-reset tests
   test_shared_board_api.py     # SharedBoard API, autograd, null-anchor, and sample dataset tests
   test_p4_taylor_primal.py     # Primal/dual FP64 parity, zero-noop, and gradient tests
   test_p4_taylor_variants.py   # Multipole, null-anchor, LoReFT, singleton, and M3 multibeam tests
 docs/
-  ENGINEERING_NOTES.md         # Resolved early-stage failure modes & the three walls we hit
-  results/                     # Curated result tables for the four key experiments
-  diagrams/                    # Interactive HOW-IT-WORKS.html and 2D M3 diagram
+  ENGINEERING_NOTES.md         # Resolved failure modes, M3 ridge walls, and how TokenSlotBank broke them
+  results/                     # Curated result tables for all five key experiments (01–05)
+  diagrams/                    # Interactive HOW-IT-WORKS.html, token-slot-bank-explainer.html, and 2D M3 diagram
   assets/                      # Swap poster, contact sheet, and 1080p wrap-up videos
 ```
 
