@@ -1,0 +1,694 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TokenSlotBank — 128 frozen Gemmas, one 10.52 MiB slot bank</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #f7f5f0; }
+  body { display: grid; place-items: center; overflow: hidden; }
+  svg { width: 100vw; height: 100vh; display: block; }
+  .serif { font-family: "Iowan Old Style", "Source Serif Pro", "Source Serif 4", Georgia, serif; }
+  .sans { font-family: -apple-system, BlinkMacSystemFont, "Inter", "Helvetica Neue", Arial, sans-serif; }
+  .mono { font-family: "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace; }
+</style>
+</head>
+<body>
+<svg id="fig" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet" role="img"
+     aria-label="Diagram of the TokenSlotBank architecture: 128 frozen Gemma 3 270M peer writers on the left streaming causally through a 128-token surprise water-fill gate into a fixed 10.52 MiB discrete slot bank of 2,048 slots per layer in the middle, and a frozen query agent on the right performing two-hop softmax retrieval with a learned tag-reset gate into layers 7, 14, and the final head while layer 0 reads stay off."></svg>
+<script>
+const T = 8; // loop period in seconds
+const C = {
+  A: '#e2652c',      // Peer A (orange)
+  B: '#14877d',      // Peer B / Query read (teal)
+  peer3: '#5a78a8',  // Other peers (slate blue)
+  peer4: '#b86b82',  // Other peers (muted rose)
+  peer5: '#6d8f66',  // Other peers (sage)
+  board: '#5a48d0',  // Slot bank indigo
+  tag: '#d97706',    // Chunk hash tag amber
+  val: '#7c3aed',    // Verbatim raw value violet
+  ink: '#1b1d22',
+  muted: '#6b7180',
+  line: '#c5cede',
+  bar: '#eaeef6',
+  barEdge: '#bcc7db',
+  bg: '#f7f5f0',
+};
+const DEPTHS = [0, 7, 14];
+const DEPTH_NAME = { 0: 'early', 7: 'middle · hop 1', 14: 'late · hop 2' };
+const BANK_NAME = { 0: 'early keys (write only)', 7: 'middle · entity to tag', 14: 'late · syntax + tag to value' };
+const NS = 'http://www.w3.org/2000/svg';
+const svg = document.getElementById('fig');
+
+function el(tag, attrs = {}, parent = svg, text) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text !== undefined) e.textContent = text;
+  parent.appendChild(e);
+  return e;
+}
+const frac = x => x - Math.floor(x);
+const lerp = (a, b, f) => a + (b - a) * f;
+const smooth = (a, b, x) => { const u = Math.min(1, Math.max(0, (x - a) / (b - a))); return u * u * (3 - 2 * u); };
+function bez(P, u) {
+  const v = 1 - u;
+  return [
+    v*v*v*P[0][0] + 3*v*v*u*P[1][0] + 3*v*u*u*P[2][0] + u*u*u*P[3][0],
+    v*v*v*P[0][1] + 3*v*v*u*P[1][1] + 3*v*u*u*P[2][1] + u*u*u*P[3][1],
+  ];
+}
+const bezD = P => `M${P[0]} C${P[1]} ${P[2]} ${P[3]}`;
+function hexMix(a, b, f) {
+  const p = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+  const [x, y] = [p(a), p(b)];
+  return `rgb(${x.map((v, i) => Math.round(lerp(v, y[i], f))).join(',')})`;
+}
+let seed = 19;
+const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+
+// ---------- defs ----------
+const defs = el('defs');
+const sh = el('filter', { id: 'shadow', x: -0.1, y: -0.1, width: 1.2, height: 1.3 }, defs);
+el('feDropShadow', { dx: 0, dy: 6, stdDeviation: 10, 'flood-color': '#2a3550', 'flood-opacity': 0.08 }, sh);
+const glow = el('filter', { id: 'glow', x: -1, y: -1, width: 3, height: 3 }, defs);
+el('feGaussianBlur', { stdDeviation: 4 }, glow);
+
+for (const [id, col] of [['funTag', C.tag], ['funRead', C.B], ['funWrite', C.A]]) {
+  const g = el('linearGradient', { id, x1: 0, x2: 1, y1: 0, y2: 0 }, defs);
+  el('stop', { offset: 0, 'stop-color': col, 'stop-opacity': 0.06 }, g);
+  el('stop', { offset: 1, 'stop-color': col, 'stop-opacity': 0.30 }, g);
+}
+
+// ---------- vertical layout (bottom-up, shared by Writer and Reader) ----------
+const Y = { bars: [], land: {} };
+{
+  let y = 850;
+  Y.input = 858;
+  for (let k = 0; k < 18; k++) {
+    if (k === 0) { Y.land[0] = y - 8; y -= 18; }
+    else if (k === 7 || k === 14) { Y.land[k] = y - 10; y -= 22; }
+    Y.bars[k] = y - 16; y -= 21;
+  }
+  Y.norm = y - 15; y -= 19;
+  Y.land.post = y - 10; y -= 22;
+  Y.topBox = 252; // height 92 -> ends at 344
+}
+const yTop = Y.topBox + 94, yBot = Y.input;
+
+// ---------- title strip ----------
+el('text', { x: 76, y: 58, class: 'mono', 'font-size': 15, 'letter-spacing': 2.5, fill: C.board, 'font-weight': 600 }, svg, 'DISCRETE SLOT BANK · CAUSAL STREAMING ARCHITECTURE');
+el('text', { x: 74, y: 112, class: 'serif', 'font-size': 50, fill: C.ink }, svg, '128 frozen Gemmas, one 10.52 MiB slot bank');
+{
+  const t = el('text', { x: 76, y: 150, class: 'sans', 'font-size': 19.5, fill: C.muted });
+  el('tspan', { x: 76, dy: 0 }, t, 'Peers stream causally into 2,048 discrete slots per layer, storing verbatim raw token values with zero peer attention.');
+  el('tspan', { x: 76, dy: 26 }, t, 'Queries read in two hops via softmax cross-attention, resetting chunk tags mid-stream to chain across files.');
+}
+
+// result pills (top right)
+function pill(x, y, big, color, line1, line2) {
+  el('rect', { x, y, width: 478, height: 60, rx: 12, fill: '#fff', stroke: C.line }, svg);
+  el('text', { x: x + 20, y: y + 40, class: 'serif', 'font-size': 31, fill: color }, svg, big);
+  el('text', { x: x + 140, y: y + 26, class: 'sans', 'font-size': 14.5, 'font-weight': 600, fill: C.ink }, svg, line1);
+  el('text', { x: x + 140, y: y + 46, class: 'sans', 'font-size': 14, fill: C.muted }, svg, line2);
+}
+pill(1366, 44, '80.5%', C.board, '128-agent held-out recall (10.52 MiB)', '82.8% topic at end · 87.5% two-hop');
+pill(1366, 114, '0.0%', C.muted, 'empty board (exact bare Gemma)', '0.0% to 0.8% on wrong-team boards');
+
+// ---------- LEFT CARD: Peer Writers (1..128) ----------
+const LW = { x: 76, w: 430, top: 202, bot: 950 };
+LW.spine = LW.x + LW.w - 52; // 454
+LW.bx0 = LW.x + 24;
+LW.bx1 = LW.spine - 28;
+{
+  // stacked peer cards behind left card to communicate N=128 peers
+  el('rect', { x: LW.x - 16, y: LW.top + 14, width: LW.w, height: LW.bot - LW.top, rx: 18, fill: '#fbfaf7', stroke: '#d2dae8', 'stroke-width': 1.2 });
+  el('rect', { x: LW.x - 8, y: LW.top + 7, width: LW.w, height: LW.bot - LW.top, rx: 18, fill: '#fcfcfa', stroke: '#c5cfe0', 'stroke-width': 1.3 });
+  el('rect', { x: LW.x, y: LW.top, width: LW.w, height: LW.bot - LW.top, rx: 18, fill: '#fff', stroke: '#b9c6de', 'stroke-width': 1.5, filter: 'url(#shadow)' });
+
+  // header
+  const hx = LW.x + 24;
+  el('circle', { cx: hx + 6, cy: LW.top + 28, r: 6, fill: C.A });
+  el('text', { x: hx + 18, y: LW.top + 34, class: 'sans', 'font-size': 17.5, 'font-weight': 700, fill: C.ink }, svg, 'Peer Writers');
+  el('text', { x: hx + 130, y: LW.top + 34, class: 'mono', 'font-size': 13, fill: C.A, 'font-weight': 700 }, svg, '×128');
+  el('text', { x: hx + 174, y: LW.top + 34, class: 'sans', 'font-size': 13.5, fill: C.muted }, svg, 'Gemma 3 270M');
+  const fx = LW.x + LW.w - 102;
+  el('rect', { x: fx, y: LW.top + 15, width: 80, height: 24, rx: 12, fill: '#eef2f9', stroke: '#c7d2e6' });
+  el('text', { x: fx + 40, y: LW.top + 31.5, class: 'sans', 'font-size': 12.5, 'text-anchor': 'middle', fill: '#4a5a7a', 'font-weight': 600 }, svg, '❄ frozen');
+  LW.frozenPill = [fx + 40, LW.top + 27];
+
+  // Top box: Causal 128-token surprise water-fill gate visualization
+  const ox = LW.x + 24, ow = LW.w - 48;
+  el('rect', { x: ox, y: Y.topBox, width: ow, height: 92, rx: 10, fill: '#fbfcfe', stroke: '#b9c6de' });
+  el('text', { x: ox + 12, y: Y.topBox + 18, class: 'mono', 'font-size': 11, fill: C.muted }, svg, '128-tok surprise water-fill');
+  el('rect', { x: ox + ow - 116, y: Y.topBox + 6, width: 106, height: 18, rx: 9, fill: '#fffbeb', stroke: '#f3d08a' });
+  el('text', { x: ox + ow - 63, y: Y.topBox + 18.5, class: 'mono', 'font-size': 10, 'text-anchor': 'middle', fill: '#b45309', 'font-weight': 600 }, svg, 'tag u_p = hash');
+
+  // mini bar chart of tokens inside chunk: raw surprise vs learned gate boost
+  const toks = [
+    { w: 'Harbor', raw: 0.88, keep: true, boost: false },
+    { w: 'Client', raw: 0.72, keep: true, boost: false },
+    { w: 'lives', raw: 0.34, keep: true, boost: true }, // anchor boosted by learned gate
+    { w: 'in', raw: 0.14, keep: false, boost: false },
+    { w: 'anchor', raw: 0.94, keep: true, boost: false },
+    { w: '_rpc', raw: 0.85, keep: true, boost: false },
+    { w: '.py', raw: 0.68, keep: true, boost: false },
+    { w: 'the', raw: 0.10, keep: false, boost: false },
+    { w: 'May', raw: 0.64, keep: false, boost: false }, // noisy filler damped
+  ];
+  const baseLineY = Y.topBox + 73;
+  const barMaxH = 34;
+  const wlY = baseLineY - barMaxH * 0.52;
+  el('line', { x1: ox + 12, y1: wlY, x2: ox + ow - 12, y2: wlY, stroke: C.A, 'stroke-width': 1.2, 'stroke-dasharray': '4 3', opacity: 0.85 });
+  el('rect', { x: ox + ow - 118, y: Y.topBox + 26, width: 108, height: 14, rx: 4, fill: '#fbfcfe', opacity: 0.92 });
+  el('text', { x: ox + ow - 14, y: Y.topBox + 36, class: 'mono', 'font-size': 9.5, 'text-anchor': 'end', fill: C.A, 'font-weight': 600 }, svg, 'wl = 8.2 · Σσ(s−wl)');
+  const colW = (ow - 28) / toks.length;
+  LW.gateBars = [];
+  toks.forEach((tk, i) => {
+    const bx = ox + 14 + i * colW + 4;
+    const bw = colW - 8;
+    const rawH = tk.raw * barMaxH;
+    // ghost raw surprise bar
+    el('rect', { x: bx, y: baseLineY - rawH, width: bw, height: rawH, rx: 3, fill: '#e5e9f2' });
+    // final gate bar after learned redistribution
+    const effH = tk.boost ? barMaxH * 0.78 : (tk.keep ? rawH : rawH * 0.25);
+    const bar = el('rect', {
+      x: bx, y: baseLineY - effH, width: bw, height: effH, rx: 3,
+      fill: tk.boost ? C.tag : (tk.keep ? C.A : '#b6bece'),
+      opacity: tk.keep ? 0.9 : 0.45,
+    });
+    LW.gateBars.push({ bar, baseY: baseLineY, effH, keep: tk.keep });
+    el('text', { x: bx + bw / 2, y: Y.topBox + 85, class: 'mono', 'font-size': 9.5, 'text-anchor': 'middle', fill: tk.keep ? C.ink : '#8c94a6', 'font-weight': tk.keep ? 600 : 400 }, svg, tk.w);
+  });
+
+  // spine
+  el('line', { x1: LW.spine, y1: yBot, x2: LW.spine, y2: yTop + 2, stroke: '#9aa6bd', 'stroke-width': 2 });
+  el('path', { d: `M${LW.spine - 5.5},${yTop + 9} L${LW.spine},${yTop} L${LW.spine + 5.5},${yTop + 9}`, fill: 'none', stroke: '#9aa6bd', 'stroke-width': 2 });
+  const hxs = LW.spine + 17, hy = 570;
+  el('text', { x: hxs, y: hy, class: 'mono', 'font-size': 11, 'text-anchor': 'middle', fill: C.muted, transform: `rotate(-90 ${hxs} ${hy})` }, svg, 'hidden state →');
+
+  // 18 layers + final norm
+  const box = (y, h, label, sub, strong) => {
+    const r = el('rect', { x: LW.bx0, y, width: LW.bx1 - LW.bx0, height: h, rx: 5, fill: strong ? '#faeae2' : C.bar, stroke: strong ? '#e4b39b' : C.barEdge });
+    el('text', { x: LW.bx0 + 9, y: y + h / 2 + 4, class: 'mono', 'font-size': 11.5, fill: strong ? '#7c2d12' : '#55617a', 'font-weight': strong ? 600 : 400 }, svg, label);
+    if (sub) el('text', { x: LW.bx1 - 9, y: y + h / 2 + 4, class: 'sans', 'font-size': 11, 'text-anchor': 'end', fill: strong ? '#9a3412' : '#9aa3b5' }, svg, sub);
+    el('line', { x1: LW.bx1, y1: y + h / 2, x2: LW.spine, y2: y + h / 2, stroke: strong ? '#e4b39b' : C.barEdge, 'stroke-width': 1.2 });
+    return r;
+  };
+  box(Y.norm, 15, 'final norm', 'surprisal s_t', false);
+  for (let k = 17; k >= 0; k--) {
+    const strong = DEPTHS.includes(k);
+    box(Y.bars[k], 16, `layer ${k}`, strong ? `write · ${DEPTH_NAME[k]}` : 'attention · MLP', strong);
+  }
+  LW.sweep = el('rect', { x: LW.bx0, y: 0, width: LW.bx1 - LW.bx0, height: 18, rx: 5, fill: C.A, opacity: 0 });
+
+  // bottom input box (shows Peer A + Peer B snippets)
+  el('rect', { x: ox, y: Y.input, width: ow, height: 80, rx: 10, fill: '#fbfcfe', stroke: '#b9c6de' });
+  el('text', { x: ox + 12, y: Y.input + 17, class: 'mono', 'font-size': 11, fill: C.muted }, svg, 'each peer streams its own text');
+  el('text', { x: ox + ow - 12, y: Y.input + 17, class: 'sans', 'font-size': 11, 'font-style': 'italic', 'text-anchor': 'end', fill: '#9aa3b5' }, svg, '+126 peers');
+
+  // Row A
+  el('circle', { cx: ox + 17, cy: Y.input + 38, r: 4.5, fill: C.A });
+  el('text', { x: ox + 27, y: Y.input + 42, class: 'mono', 'font-size': 12, fill: C.ink }, svg, 'HarborClient lives in anchor_rpc.py');
+  el('rect', { x: ox + ow - 54, y: Y.input + 29, width: 44, height: 18, rx: 5, fill: '#fffbeb', stroke: '#f3d08a' });
+  el('text', { x: ox + ow - 32, y: Y.input + 41.5, class: 'mono', 'font-size': 10, 'text-anchor': 'middle', fill: '#b45309', 'font-weight': 700 }, svg, 'tag A');
+
+  // Row B
+  el('circle', { cx: ox + 17, cy: Y.input + 63, r: 4.5, fill: C.B });
+  el('text', { x: ox + 27, y: Y.input + 67, class: 'mono', 'font-size': 12, fill: C.ink }, svg, 'anchor_rpc.py runs on port 7100');
+  el('rect', { x: ox + ow - 54, y: Y.input + 54, width: 44, height: 18, rx: 5, fill: '#ecfdf5', stroke: '#8fd6c9' });
+  el('text', { x: ox + ow - 32, y: Y.input + 66.5, class: 'mono', 'font-size': 10, 'text-anchor': 'middle', fill: '#0f6d65', 'font-weight': 700 }, svg, 'tag B');
+}
+
+// ---------- RIGHT CARD: Query Agent (Two-Hop Read + Tag Reset) ----------
+const RW = { x: 1414, w: 430, top: 202, bot: 950, nodes: {} };
+RW.spine = RW.x + 52; // 1466
+RW.bx0 = RW.spine + 28;
+RW.bx1 = RW.x + RW.w - 24;
+{
+  el('rect', { x: RW.x, y: RW.top, width: RW.w, height: RW.bot - RW.top, rx: 18, fill: '#fff', stroke: '#b9c6de', 'stroke-width': 1.5, filter: 'url(#shadow)' });
+
+  // header
+  const hx = RW.x + 24;
+  el('circle', { cx: hx + 6, cy: RW.top + 28, r: 6, fill: C.B });
+  el('text', { x: hx + 20, y: RW.top + 34, class: 'sans', 'font-size': 18, 'font-weight': 700, fill: C.ink }, svg, 'Query Agent');
+  el('text', { x: hx + 136, y: RW.top + 34, class: 'sans', 'font-size': 14, fill: C.muted }, svg, 'Gemma 3 270M');
+  const fx = RW.x + RW.w - 102;
+  el('rect', { x: fx, y: RW.top + 15, width: 80, height: 24, rx: 12, fill: '#eef2f9', stroke: '#c7d2e6' });
+  el('text', { x: fx + 40, y: RW.top + 31.5, class: 'sans', 'font-size': 12.5, 'text-anchor': 'middle', fill: '#4a5a7a', 'font-weight': 600 }, svg, '❄ frozen');
+  RW.frozenPill = [fx + 40, RW.top + 27];
+
+  // next-word box (top)
+  const ox = RW.x + 24, ow = RW.w - 48;
+  el('rect', { x: ox, y: Y.topBox, width: ow, height: 92, rx: 10, fill: '#fbfcfe', stroke: '#b9c6de' });
+  el('text', { x: ox + 12, y: Y.topBox + 18, class: 'mono', 'font-size': 11, fill: C.muted }, svg, 'next word (raw slot V + rank-64)');
+  [['7100', 0.88], ['8080', 0.08], ['443', 0.04]].forEach(([w, pr], i) => {
+    const ry = Y.topBox + 38 + i * 19;
+    el('text', { x: ox + 12, y: ry + 5, class: 'mono', 'font-size': i ? 12.5 : 14.5, 'font-weight': i ? 400 : 700, fill: i ? C.muted : C.ink }, svg, w);
+    el('rect', { x: ox + 86, y: ry - 6, width: ow - 100, height: 12, rx: 6, fill: '#eef1f7' });
+    const bar = el('rect', { x: ox + 86, y: ry - 6, width: (ow - 100) * pr, height: 12, rx: 6, fill: C.B, opacity: i ? 0.35 : 0.88 });
+    if (!i) RW.topBar = bar;
+  });
+
+  // spine
+  el('line', { x1: RW.spine, y1: yBot, x2: RW.spine, y2: yTop + 2, stroke: '#9aa6bd', 'stroke-width': 2 });
+  el('path', { d: `M${RW.spine - 5.5},${yTop + 9} L${RW.spine},${yTop} L${RW.spine + 5.5},${yTop + 9}`, fill: 'none', stroke: '#9aa6bd', 'stroke-width': 2 });
+  const hxs = RW.spine - 17, hy = 588;
+  el('text', { x: hxs, y: hy, class: 'mono', 'font-size': 11, 'text-anchor': 'middle', fill: C.muted, transform: `rotate(-90 ${hxs} ${hy})` }, svg, 'hidden state →');
+
+  // 18 layers + final norm
+  const box = (y, h, label, sub, strong, accent) => {
+    const fill = strong ? (accent === 'tag' ? '#fef7e6' : '#e4f4f2') : C.bar;
+    const stroke = strong ? (accent === 'tag' ? '#ebc77a' : '#9ad3cc') : C.barEdge;
+    const txt = strong ? (accent === 'tag' ? '#92400e' : '#0f5f58') : '#55617a';
+    const r = el('rect', { x: RW.bx0, y, width: RW.bx1 - RW.bx0, height: h, rx: 5, fill, stroke });
+    el('text', { x: RW.bx0 + 9, y: y + h / 2 + 4, class: 'mono', 'font-size': 11.5, fill: txt, 'font-weight': strong ? 600 : 400 }, svg, label);
+    if (sub) el('text', { x: RW.bx1 - 9, y: y + h / 2 + 4, class: 'sans', 'font-size': 11, 'text-anchor': 'end', fill: strong ? txt : '#9aa3b5' }, svg, sub);
+    el('line', { x1: RW.spine, y1: y + h / 2, x2: RW.bx0, y2: y + h / 2, stroke, 'stroke-width': 1.2 });
+    return r;
+  };
+  box(Y.norm, 15, 'final norm', 'hop 2 readout', true, 'read');
+  for (let k = 17; k >= 0; k--) {
+    if (k === 14) box(Y.bars[k], 16, 'layer 14', 'hop 2 · syntax + tag', true, 'read');
+    else if (k === 7) box(Y.bars[k], 16, 'layer 7', 'hop 1 · pull tag + reset', true, 'tag');
+    else if (k === 0) box(Y.bars[k], 16, 'layer 0', 'read off (0.0)', false, '');
+    else box(Y.bars[k], 16, `layer ${k}`, 'attention · MLP', false, '');
+  }
+  RW.sweep = el('rect', { x: RW.bx0, y: 0, width: RW.bx1 - RW.bx0, height: 18, rx: 5, fill: C.B, opacity: 0 });
+
+  // bottom input box (single-stream two-hop query)
+  el('rect', { x: ox, y: Y.input, width: ow, height: 80, rx: 10, fill: '#fbfcfe', stroke: '#b9c6de' });
+  el('text', { x: ox + 12, y: Y.input + 17, class: 'mono', 'font-size': 11, fill: C.muted }, svg, 'single-stream two-hop query');
+  el('text', { x: ox + ow - 12, y: Y.input + 17, class: 'sans', 'font-size': 11, 'font-style': 'italic', 'text-anchor': 'end', fill: '#9aa3b5' }, svg, 'auto tag reset');
+
+  // Token pills across two rows
+  const row1 = [
+    ['HarborClient', '#eef1f7', '#d7dce8', C.ink, false],
+    ['→', 'none', 'none', C.muted, false],
+    ['anchor_rpc.py', '#fffbeb', '#f3d08a', '#92400e', true],
+    ['reset', '#fef2f2', '#fca5a5', '#b91c1c', true],
+  ];
+  let rx = ox + 12;
+  row1.forEach(([w, bg, st, col, bold]) => {
+    const t = el('text', { x: 0, y: 0, class: 'mono', 'font-size': 11.5, fill: col, 'font-weight': bold ? 700 : 500 }, svg, w);
+    const tw = t.getComputedTextLength();
+    if (bg !== 'none') {
+      t.setAttribute('x', rx + 6); t.setAttribute('y', Y.input + 41.5);
+      svg.insertBefore(el('rect', { x: rx, y: Y.input + 28, width: tw + 12, height: 20, rx: 5, fill: bg, stroke: st }), t);
+      rx += tw + 17;
+    } else {
+      t.setAttribute('x', rx + 1); t.setAttribute('y', Y.input + 41.5);
+      rx += tw + 6;
+    }
+  });
+  const row2 = [
+    ['runs', '#eef1f7', '#d7dce8', '#3b4357', false],
+    ['on', '#eef1f7', '#d7dce8', '#3b4357', false],
+    ['port', hexMix('#ffffff', C.B, 0.16), C.B, C.ink, true],
+  ];
+  rx = ox + 12;
+  row2.forEach(([w, bg, st, col, bold], i) => {
+    const t = el('text', { x: 0, y: 0, class: 'mono', 'font-size': 12, fill: col, 'font-weight': bold ? 700 : 400 }, svg, w);
+    const tw = t.getComputedTextLength();
+    t.setAttribute('x', rx + 7); t.setAttribute('y', Y.input + 67.5);
+    svg.insertBefore(el('rect', { x: rx, y: Y.input + 53.5, width: tw + 14, height: 20, rx: 5, fill: bg, stroke: st }), t);
+    if (i === row2.length - 1) RW.caret = el('rect', { x: rx + tw + 18, y: Y.input + 55, width: 2, height: 17, fill: C.B });
+    rx += tw + 19;
+  });
+  // tag lock badge on row 2 right
+  el('rect', { x: ox + ow - 126, y: Y.input + 53.5, width: 114, height: 20, rx: 5, fill: '#ecfdf5', stroke: '#8fd6c9' });
+  el('text', { x: ox + ow - 69, y: Y.input + 67, class: 'mono', 'font-size': 10.5, 'text-anchor': 'middle', fill: '#0f6d65', 'font-weight': 700 }, svg, 'locked: tag B');
+}
+
+// ---------- MIDDLE COLUMN: 10.52 MiB Discrete Slot Bank ----------
+const BX0 = 668, BX1 = 1252, BW = BX1 - BX0; // 584
+const bankTops = { 14: 376, 7: 548, 0: 720 };
+const BH = 138;
+const boards = {};
+let boardsStart = null;
+
+el('text', { x: 960, y: 228, class: 'mono', 'font-size': 14, 'letter-spacing': 2.5, 'text-anchor': 'middle', fill: C.board, 'font-weight': 600 }, svg, 'DISCRETE SLOT BANK');
+el('text', { x: 960, y: 252, class: 'sans', 'font-size': 14.5, 'text-anchor': 'middle', fill: C.muted }, svg, '3 layers × 2,048 discrete slots · 10.52 MiB BF16 · fixed for 4 to 512 agents');
+
+// legend row
+{
+  const y = 278;
+  const items = [
+    [C.A, 'Peer A', 'fill'],
+    [C.B, 'Peer B', 'fill'],
+    [C.peer3, 'Other 126 peers', 'fill'],
+    ['#6b7180', 'Merged boilerplate (damped)', 'ring'],
+    [C.tag, 'Chunk tag', 'diamond'],
+  ];
+  let x = 678;
+  items.forEach(([col, lab, kind]) => {
+    if (kind === 'fill') {
+      el('rect', { x, y: y - 6, width: 11, height: 11, rx: 2.5, fill: col });
+      x += 17;
+    } else if (kind === 'ring') {
+      el('rect', { x, y: y - 6, width: 11, height: 11, rx: 2.5, fill: '#e5e7eb', stroke: '#4b5563', 'stroke-width': 1.8 });
+      x += 17;
+    } else {
+      el('polygon', { points: `${x+5.5},${y-6} ${x+11},${y-0.5} ${x+5.5},${y+5} ${x},${y-0.5}`, fill: col });
+      x += 17;
+    }
+    const t = el('text', { x, y: y + 4, class: 'sans', 'font-size': 12.5, fill: C.ink }, svg, lab);
+    x += t.getComputedTextLength() + 18;
+  });
+}
+
+// Slot Anatomy strip (y = 298..354)
+{
+  const y = 298, h = 56;
+  el('rect', { x: BX0, y, width: BW, height: h, rx: 10, fill: '#fff', stroke: '#c7c2ea', 'stroke-width': 1.3 });
+  el('text', { x: BX0 + 14, y: y + 20, class: 'mono', 'font-size': 10.5, fill: C.board, 'font-weight': 700 }, svg, 'INSIDE ONE SLOT (2,048 PER LAYER)');
+  el('text', { x: BX1 - 14, y: y + 20, class: 'mono', 'font-size': 10.5, 'text-anchor': 'end', fill: C.muted }, svg, 'zero cross-slot blending');
+  const segs = [
+    ['syntax keys 2×64', 120, '#eff6ff', '#93c5fd', '#1d4ed8'],
+    ['entity key 64', 94, '#ecfdf5', '#6ee7b7', '#047857'],
+    ['chunk tag 64', 90, '#fffbeb', '#fcd34d', '#b45309'],
+    ['raw next-token emb 640d', 166, '#f5f3ff', '#c4b5fd', '#6d28d9'],
+    ['occ', 48, '#f3f4f6', '#9ca3af', '#374151'],
+  ];
+  let sx = BX0 + 14;
+  segs.forEach(([label, w, bg, st, col], idx) => {
+    el('rect', { x: sx, y: y + 27, width: w, height: 21, rx: 5, fill: bg, stroke: st });
+    el('text', { x: sx + w / 2, y: y + 41, class: 'mono', 'font-size': 10, 'text-anchor': 'middle', fill: col, 'font-weight': 600 }, svg, label);
+    sx += w + (idx === 2 ? 14 : 6);
+    if (idx === 2) {
+      el('text', { x: sx - 9, y: y + 41.5, class: 'mono', 'font-size': 12, 'text-anchor': 'middle', fill: C.muted }, svg, '→');
+    }
+  });
+}
+
+// 3 Discrete Bank Cards
+const peerPalette = [C.peer3, C.peer4, C.peer5, '#64748b', '#7c6fa8'];
+for (const d of [14, 7, 0]) {
+  const top = bankTops[d];
+  const g = el('g');
+  boardsStart = boardsStart || g;
+  el('rect', { x: BX0, y: top, width: BW, height: BH, rx: 14, fill: '#fff', stroke: C.board, 'stroke-width': 1.6, filter: 'url(#shadow)' }, g);
+  el('text', { x: BX0 + 18, y: top + 24, class: 'sans', 'font-size': 15, 'font-weight': 700, fill: C.ink }, g, `Bank ${d}`);
+  el('text', { x: BX0 + 18 + (d >= 10 ? 64 : 56), y: top + 24, class: 'sans', 'font-size': 13.5, fill: C.muted }, g, `· ${BANK_NAME[d]}`);
+  el('text', { x: BX1 - 18, y: top + 24, class: 'mono', 'font-size': 11, 'text-anchor': 'end', fill: '#7f77c7' }, g, d === 0 ? '2,048 slots · R0 off' : '2,048 slots · softmax read');
+
+  const cols = 30, rows = 5, pitch = 18, cs = 14;
+  const gx = BX0 + (BW - (cols * pitch - 4)) / 2;
+  const gy = top + 36;
+  const cells = [];
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+    const idx = r * cols + c;
+    // Right ~22% free slots (matching ~1,177 / 2,048 occupied at N=128)
+    const isEmpty = c >= 24 || (c === 23 && rnd() < 0.55);
+    let kind = 'empty', color = '#f1f3f8';
+    if (!isEmpty) {
+      const u = rnd();
+      if (u < 0.10) { kind = 'merged'; color = '#d6dae3'; }
+      else if (u < 0.25) { kind = 'A'; color = C.A; }
+      else if (u < 0.40) { kind = 'B'; color = C.B; }
+      else { kind = 'other'; color = peerPalette[Math.floor(rnd() * peerPalette.length)]; }
+    }
+    const x = gx + c * pitch, y = gy + r * pitch;
+    const rect = el('rect', {
+      x, y, width: cs, height: cs, rx: 3,
+      fill: color,
+      'fill-opacity': isEmpty ? 0.9 : (kind === 'merged' ? 0.9 : (kind === 'other' ? 0.52 : 0.85)),
+      stroke: isEmpty ? '#e2e6f0' : (kind === 'merged' ? '#5c6475' : 'none'),
+      'stroke-width': kind === 'merged' ? 1.5 : 1,
+      'stroke-dasharray': isEmpty ? '2 2' : 'none',
+    }, g);
+    // small amber tag dot on peer A/B active slots
+    let tagDot = null;
+    if (kind === 'A' || kind === 'B') {
+      tagDot = el('circle', { cx: x + cs - 2.6, cy: y + 2.6, r: 2.1, fill: C.tag, opacity: 0.9 }, g);
+    }
+    cells.push({ rect, tagDot, kind, color, x, y, r, c, isEmpty });
+  }
+  // Free-slot bracket hint on the right edge of Bank 14
+  if (d === 14) {
+    el('text', { x: gx + 26.8 * pitch, y: gy + 2.7 * pitch, class: 'mono', 'font-size': 10, 'text-anchor': 'middle', fill: '#949cb0' }, g, 'free');
+    el('text', { x: gx + 26.8 * pitch, y: gy + 3.5 * pitch, class: 'mono', 'font-size': 10, 'text-anchor': 'middle', fill: '#949cb0' }, g, 'slots');
+  }
+  boards[d] = { top, cells, cols, rows, pitch, gx, gy };
+}
+
+// Overflow / Priority Eviction strip below Bank 0 (y = 876..938)
+{
+  const y = 876, h = 62;
+  el('rect', { x: BX0, y, width: BW, height: h, rx: 12, fill: '#fff', stroke: '#c7c2ea', 'stroke-width': 1.3 });
+  el('text', { x: BX0 + 16, y: y + 21, class: 'mono', 'font-size': 11, fill: C.board, 'font-weight': 700 }, svg, 'WHEN FULL (256–512 AGENTS)');
+  el('text', { x: BX1 - 16, y: y + 21, class: 'mono', 'font-size': 10.5, 'text-anchor': 'end', fill: C.muted }, svg, 'learned priority: 34.4% at 512 vs 0.0% raw surprise');
+  // crisp mini visual of swap
+  el('rect', { x: BX0 + 16, y: y + 30, width: 158, height: 22, rx: 5, fill: '#fff3ec', stroke: C.A });
+  el('text', { x: BX0 + 95, y: y + 44.5, class: 'mono', 'font-size': 10.5, 'text-anchor': 'middle', fill: '#9a3412', 'font-weight': 600 }, svg, 'new slot (high gate z)');
+  el('text', { x: BX0 + 212, y: y + 45, class: 'sans', 'font-size': 12.5, 'text-anchor': 'middle', fill: C.board, 'font-weight': 700 }, svg, '⇄ replaces');
+  el('rect', { x: BX0 + 250, y: y + 30, width: 148, height: 22, rx: 5, fill: '#f3f4f6', stroke: '#9ca3af', 'stroke-dasharray': '3 2' });
+  el('text', { x: BX0 + 324, y: y + 44.5, class: 'mono', 'font-size': 10.5, 'text-anchor': 'middle', fill: '#6b7280' }, svg, 'lowest-priority slot');
+  el('text', { x: BX0 + 412, y: y + 44.5, class: 'sans', 'font-size': 12, fill: C.muted }, svg, 'low-priority writes skip');
+}
+
+// ---------- PATHS: Write streams (left -> banks) & Two-hop Read funnels (banks -> right) ----------
+const layerFunnels = svg.insertBefore(document.createElementNS(NS, 'g'), boardsStart);
+const flows = [];
+
+// Write paths (layers 0, 7, 14 -> surprise water-fill gate -> Banks 0, 7, 14)
+for (const d of DEPTHS) {
+  const barC = Y.bars[d] + 8;
+  const bankMidY = bankTops[d] + BH / 2;
+  const gateX = 578;
+  const w = [[LW.spine, barC], [LW.spine + 52, barC], [gateX - 46, bankMidY], [gateX, bankMidY]];
+  el('path', { d: bezD(w) + ` L${BX0},${bankMidY}`, fill: 'none', stroke: C.A, 'stroke-width': 1.8, 'stroke-dasharray': '2 5', 'stroke-linecap': 'round', opacity: 0.85 });
+  el('circle', { cx: LW.spine, cy: barC, r: 3.5, fill: C.A });
+  flows.push({ kind: 'write', w, gateX, gy: bankMidY, xb: BX0, d });
+}
+// Draw water-fill gate dials on write paths
+for (const f of flows.filter(f => f.kind === 'write')) {
+  el('circle', { cx: f.gateX, cy: f.gy, r: 13, fill: '#fff', stroke: C.A, 'stroke-width': 1.9 });
+  // tiny wave/waterline inside gate circle
+  el('line', { x1: f.gateX - 7, y1: f.gy + 1, x2: f.gateX + 7, y2: f.gy + 1, stroke: C.A, 'stroke-width': 1.3, 'stroke-dasharray': '2 1.5' });
+  f.dial = el('line', { x1: f.gateX, y1: f.gy + 7, x2: f.gateX, y2: f.gy - 7, stroke: C.A, 'stroke-width': 2.3, 'stroke-linecap': 'round' });
+}
+
+// Read funnels (Banks -> Query Agent right side)
+// 1. Bank 0 -> Layer 0: clearly disabled (dashed muted line + "R0 off")
+{
+  const y0 = Y.land[0];
+  el('line', { x1: BX1, y1: bankTops[0] + BH - 28, x2: RW.spine - 12, y2: y0, stroke: '#cbd2e0', 'stroke-width': 1.4, 'stroke-dasharray': '4 4' });
+  el('rect', { x: 1304, y: (bankTops[0] + BH - 28 + y0) / 2 - 11, width: 64, height: 20, rx: 6, fill: '#f3f4f6', stroke: '#cbd2e0' });
+  el('text', { x: 1336, y: (bankTops[0] + BH - 28 + y0) / 2 + 2.5, class: 'mono', 'font-size': 10.5, 'text-anchor': 'middle', fill: '#7c8598' }, svg, 'R0 = 0.0');
+}
+
+// 2. Bank 7 -> Layer 7 (Hop 1: entity -> chunk tag u_p, passing through reset gate)
+{
+  const land = Y.land[7], tip = [RW.spine - 11, land];
+  const e1 = [[BX1, bankTops[7] + 34], [BX1 + 78, bankTops[7] + 34], [RW.spine - 78, land], tip];
+  const e2 = [[BX1, bankTops[7] + 108], [BX1 + 78, bankTops[7] + 108], [RW.spine - 78, land], tip];
+  el('path', { d: `${bezD(e1)} L${tip} C${e2[2]} ${e2[1]} ${e2[0]} Z`, fill: 'url(#funTag)' }, layerFunnels);
+  el('path', { d: bezD(e1), fill: 'none', stroke: C.tag, 'stroke-opacity': 0.45, 'stroke-width': 1.1 }, layerFunnels);
+  el('path', { d: bezD(e2), fill: 'none', stroke: C.tag, 'stroke-opacity': 0.45, 'stroke-width': 1.1 }, layerFunnels);
+  flows.push({ kind: 'read', col: C.tag, e1, e2, d: 7 });
+}
+
+// 3. Bank 14 -> Layer 14 (Hop 2: syntax + tag -> verbatim raw value)
+{
+  const land = Y.land[14], tip = [RW.spine - 11, land];
+  const e1 = [[BX1, bankTops[14] + 34], [BX1 + 78, bankTops[14] + 34], [RW.spine - 78, land], tip];
+  const e2 = [[BX1, bankTops[14] + 110], [BX1 + 78, bankTops[14] + 110], [RW.spine - 78, land], tip];
+  el('path', { d: `${bezD(e1)} L${tip} C${e2[2]} ${e2[1]} ${e2[0]} Z`, fill: 'url(#funRead)' }, layerFunnels);
+  el('path', { d: bezD(e1), fill: 'none', stroke: C.B, 'stroke-opacity': 0.42, 'stroke-width': 1.1 }, layerFunnels);
+  el('path', { d: bezD(e2), fill: 'none', stroke: C.B, 'stroke-opacity': 0.42, 'stroke-width': 1.1 }, layerFunnels);
+  flows.push({ kind: 'read', col: C.B, e1, e2, d: 14 });
+}
+
+// 4. Bank 14 -> post-norm landing (Hop 2 final readout before word head)
+{
+  const land = Y.land.post, top14 = bankTops[14], tip = [RW.spine - 11, land];
+  const e1 = [[BX1 - 16, top14], [BX1 - 16, top14 - 46], [RW.spine - 90, land], tip];
+  const e2 = [[BX1, top14 + 28], [BX1 + 52, top14 + 22], [RW.spine - 78, land], tip];
+  el('path', { d: `${bezD(e1)} L${tip} C${e2[2]} ${e2[1]} ${e2[0]} Z`, fill: 'url(#funRead)' }, layerFunnels);
+  el('path', { d: bezD(e1), fill: 'none', stroke: C.B, 'stroke-opacity': 0.42, 'stroke-width': 1.1 }, layerFunnels);
+  el('path', { d: bezD(e2), fill: 'none', stroke: C.B, 'stroke-opacity': 0.42, 'stroke-width': 1.1 }, layerFunnels);
+  flows.push({ kind: 'read', col: C.B, e1, e2, d: 'post' });
+}
+
+// Vertical amber causal tag bridge rail (u_cum) connecting Hop 1 (Layer 7) -> Hop 2 (Layer 14 -> post)
+const tagRailX = 1344;
+{
+  const yStart = Y.land[7], yMid = Y.land[14], yEnd = Y.land.post;
+  el('path', { d: `M${tagRailX},${yStart} L${tagRailX},${yEnd}`, fill: 'none', stroke: C.tag, 'stroke-width': 2.4, 'stroke-dasharray': '5 3' });
+  // upward arrow on rail above reset badge + right-pointing arrowheads into Layer 14 and post-norm read queries
+  const ax = RW.spine - 14;
+  el('path', { d: `M${tagRailX - 4.5},${yMid + 26} L${tagRailX},${yMid + 18} L${tagRailX + 4.5},${yMid + 26}`, fill: 'none', stroke: C.tag, 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' });
+  for (const yy of [yMid, yEnd]) {
+    el('path', { d: `M${tagRailX},${yy} L${ax},${yy}`, fill: 'none', stroke: C.tag, 'stroke-width': 2 });
+    el('path', { d: `M${ax - 6},${yy - 4} L${ax},${yy} L${ax - 6},${yy + 4}`, fill: 'none', stroke: C.tag, 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' });
+  }
+  // Tag-reset gate badge on the rail centered cleanly in the gap between Bank and Query Agent
+  const ry = (yStart + yMid) / 2 + 6;
+  el('rect', { x: tagRailX - 46, y: ry - 15, width: 92, height: 30, rx: 8, fill: '#fffbeb', stroke: C.tag, 'stroke-width': 1.6 });
+  el('text', { x: tagRailX, y: ry - 1, class: 'mono', 'font-size': 10, 'text-anchor': 'middle', fill: '#92400e', 'font-weight': 700 }, svg, 'tag u_cum');
+  el('text', { x: tagRailX, y: ry + 11, class: 'mono', 'font-size': 9.5, 'text-anchor': 'middle', fill: '#b91c1c', 'font-weight': 600 }, svg, '↻ reset gate');
+}
+
+// Landing (+) nodes on Query Agent spine (layers 7, 14, post only; dim circle on 0)
+for (const d of [7, 14, 'post']) {
+  const y = Y.land[d];
+  const col = d === 7 ? C.tag : C.board;
+  const halo = el('circle', { cx: RW.spine, cy: y, r: 16, fill: col, opacity: 0, filter: 'url(#glow)' });
+  el('circle', { cx: RW.spine, cy: y, r: 10, fill: '#fff', stroke: col, 'stroke-width': 2 });
+  el('path', { d: `M${RW.spine - 4.5},${y} h9 M${RW.spine},${y - 4.5} v9`, stroke: col, 'stroke-width': 2.1, 'stroke-linecap': 'round' });
+  RW.nodes[d] = halo;
+}
+el('circle', { cx: RW.spine, cy: Y.land[0], r: 6.5, fill: '#f3f4f6', stroke: '#bcc5d6', 'stroke-width': 1.5 });
+
+// ---------- numbered callouts + footer ----------
+function marker(n, x, y) {
+  el('circle', { cx: x, cy: y, r: 13, fill: C.ink });
+  el('text', { x, y: y + 5, class: 'sans', 'font-size': 14, 'font-weight': 700, 'text-anchor': 'middle', fill: '#fff' }, svg, n);
+}
+marker('1', 578, bankTops[7] + BH / 2 - 32);              // surprise water-fill gate at depth 7
+marker('2', BX1 + 2, bankTops[7] - 2);                    // discrete slot bank (open corner, matches m3-2d)
+marker('3', 1344, Y.land[7] + 38);                        // Hop-1 tag pull & reset gate
+marker('4', RW.frozenPill[0] - 58, RW.frozenPill[1]);     // frozen Gemma
+
+const FOOT = [
+  ['Causal surprise write', [
+    'In each 128-token chunk, Gemma’s surprise sets the budget',
+    '(water level 8.2) and a learned gate picks which tokens',
+    'spend it. Zero cross-token or peer attention on write.',
+  ]],
+  ['10.52 MiB discrete slots', [
+    '2,048 slots per layer hold [syntax, entity, chunk tag] keys',
+    'and verbatim raw next-token embeddings. Shared phrasing',
+    'merges; full banks cleanly evict by learned gate priority.',
+  ]],
+  ['Two-hop read + tag reset', [
+    'Layer 7 matches an entity to pull its chunk tag, and a',
+    'reset gate drops old tags mid-stream. Layer 14 and the',
+    'head combine syntax and tag to read the next token.',
+  ]],
+  ['Frozen Gemma', [
+    'Gemma’s weights never change. Layer 0 reads stay off to',
+    'block context-blind shortcuts, and an empty board adds',
+    'exact zero: plain Gemma, bit for bit.',
+  ]],
+];
+FOOT.forEach(([title, lines], i) => {
+  const x = 76 + i * 448, y = 994;
+  marker(String(i + 1), x + 13, y);
+  el('text', { x: x + 34, y: y + 5, class: 'sans', 'font-size': 15.5, 'font-weight': 700, fill: C.ink }, svg, title);
+  const t = el('text', { x: x + 34, y: y + 26, class: 'sans', 'font-size': 13, fill: C.muted });
+  lines.forEach((ln, j) => el('tspan', { x: x + 34, dy: j ? 17.5 : 0 }, t, ln));
+});
+
+// ---------- animated particles ----------
+const pg = el('g');
+const pool = [];
+function dot(i) {
+  if (!pool[i]) pool[i] = el('circle', { r: 0 }, pg);
+  return pool[i];
+}
+const READ_LINES = [0.16, 0.38, 0.62, 0.84], READ_PER = 4, WRITE_PER = 8;
+
+function pickActiveCell(d, i) {
+  const b = boards[d];
+  const active = b.cells.filter(c => !c.isEmpty);
+  return active[(i * 17 + d * 11) % active.length];
+}
+
+function render(t) {
+  const ph = 2 * Math.PI * t / T;
+  let n = 0;
+
+  for (const f of flows) {
+    if (f.kind === 'read') {
+      READ_LINES.forEach((fl, li) => {
+        for (let i = 0; i < READ_PER; i++) {
+          const u = frac(2 * t / T + i / READ_PER + li * 0.147);
+          const p = bez(f.e1, u), q = bez(f.e2, u);
+          const x = lerp(p[0], q[0], fl), y = lerp(p[1], q[1], fl);
+          const a = smooth(0, 0.12, u) * (1 - smooth(0.88, 1, u));
+          const c = dot(n++);
+          c.setAttribute('cx', x.toFixed(1));
+          c.setAttribute('cy', y.toFixed(1));
+          c.setAttribute('r', (3.3 - 1.5 * u).toFixed(2));
+          c.setAttribute('fill', f.col);
+          c.setAttribute('stroke', 'none');
+          c.setAttribute('opacity', (0.88 * a).toFixed(3));
+        }
+      });
+    } else {
+      for (let i = 0; i < WRITE_PER; i++) {
+        const phs = i / WRITE_PER + f.d * 0.06;
+        const v = 2 * t / T + phs;
+        const u = frac(v);
+        const cell = pickActiveCell(f.d, i + (Math.floor(v) & 1) * 5);
+        const cx = cell.x + 7, cy = cell.y + 7;
+        let x, y;
+        if (u < 0.56) [x, y] = bez(f.w, u / 0.56);
+        else if (u < 0.74) { x = lerp(f.gateX, f.xb, (u - 0.56) / 0.18); y = f.gy; }
+        else { const k = smooth(0, 1, (u - 0.74) / 0.26); x = lerp(f.xb, cx, k); y = lerp(f.gy, cy, k); }
+        const skipped = i % 3 === 2;
+        const after = u > 0.56;
+        let op = smooth(0, 0.08, u) * (1 - smooth(0.95, 1, u));
+        if (after && skipped) op *= 1 - smooth(0.56, 0.65, u);
+        const col = i % 3 === 1 ? C.B : C.A;
+        const c = dot(n++);
+        c.setAttribute('cx', x.toFixed(1));
+        c.setAttribute('cy', y.toFixed(1));
+        c.setAttribute('r', after ? 4.0 : 3.1);
+        c.setAttribute('fill', col);
+        c.setAttribute('stroke', 'none');
+        c.setAttribute('opacity', op.toFixed(3));
+      }
+      f.dial.setAttribute('transform', `rotate(${(32 * Math.sin(2 * ph + f.d)).toFixed(1)} ${f.gateX} ${f.gy})`);
+    }
+  }
+
+  // Highlight active discrete slots cleanly (no row/column smear!)
+  for (const d of DEPTHS) {
+    const b = boards[d];
+    b.cells.forEach((cell, idx) => {
+      if (cell.isEmpty) return;
+      const pulse = 0.5 + 0.5 * Math.sin(ph * 2 + idx * 0.7 + d);
+      const sharp = (cell.kind === 'A' || cell.kind === 'B') && ((idx + d) % 9 === 0);
+      if (sharp) {
+        cell.rect.setAttribute('stroke', cell.color);
+        cell.rect.setAttribute('stroke-width', '2');
+        cell.rect.setAttribute('stroke-opacity', (0.35 + 0.65 * pulse).toFixed(2));
+      } else if (cell.kind !== 'merged') {
+        cell.rect.setAttribute('stroke', 'none');
+      }
+    });
+  }
+
+  // Forward sweeps on Writer and Reader
+  const pW = frac(t / T * 2);
+  const yW = lerp(yBot, yTop, pW);
+  LW.sweep.setAttribute('y', (yW - 9).toFixed(1));
+  LW.sweep.setAttribute('opacity', (0.16 * Math.sin(Math.PI * pW)).toFixed(3));
+
+  const pR = frac(t / T * 2 + 0.5);
+  const yR = lerp(yBot, yTop, pR);
+  RW.sweep.setAttribute('y', (yR - 9).toFixed(1));
+  RW.sweep.setAttribute('opacity', (0.16 * Math.sin(Math.PI * pR)).toFixed(3));
+  RW.topBar.setAttribute('opacity', (0.62 + 0.38 * Math.exp(-(((1 - pR) / 0.09) ** 2))).toFixed(3));
+  RW.caret.setAttribute('opacity', frac(t) < 0.5 ? 1 : 0);
+
+  for (const d of [7, 14, 'post']) {
+    const dist = Math.abs(yR - Y.land[d]);
+    RW.nodes[d].setAttribute('opacity', (0.58 * Math.exp(-((dist / 26) ** 2))).toFixed(3));
+  }
+}
+
+const q = new URLSearchParams(location.search);
+window.__render = render;
+if (q.has('t')) render(+q.get('t'));
+else if (matchMedia('(prefers-reduced-motion: reduce)').matches) render(2.4);
+else {
+  const t0 = performance.now();
+  const loop = now => { render((now - t0) / 1000); requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+}
+</script>
+</body>
+</html>

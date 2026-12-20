@@ -7,6 +7,10 @@ This repository accompanies our blog post [**Fluid Shared Memory for Agents**](h
 Everything here — both the original commutative MesaNet + Block-Taylor `SharedBoard` (`49.8 MB/depth` FP64) and the follow-up **`TokenSlotBank` (`v8.2` / `v8.3`, `10.52 MiB` BF16 total, `2.34M` params, 100% causal streaming)** that broke the large-`N` rank ceiling up to `N = 128..512` agents and unlocked autonomous single-stream multi-hop chaining — is open-sourced under the MIT license alongside standalone CPU demos, unit tests, split-evidence datasets, and full experiment reports.
 
 <p align="center">
+  <img src="docs/diagrams/slot-bank-2d/slot-bank-2d.png" alt="128 frozen Gemma agents streaming into a 10.52 MiB discrete slot bank with two-hop softmax retrieval and tag reset" width="900">
+</p>
+
+<p align="center">
   <img src="docs/diagrams/m3-2d/m3-2d.png" alt="Two frozen Gemma agents writing into and reading from one shared state" width="900">
 </p>
 
@@ -135,7 +139,7 @@ tests/
 docs/
   ENGINEERING_NOTES.md         # Resolved failure modes, M3 ridge walls, and how TokenSlotBank broke them
   results/                     # Curated result tables for all five key experiments (01–05)
-  diagrams/                    # Interactive HOW-IT-WORKS.html, token-slot-bank-explainer.html, and 2D M3 diagram
+  diagrams/                    # Interactive explainers and 2D architecture diagrams (m3-2d, slot-bank-2d)
   assets/                      # Swap poster, contact sheet, and 1080p wrap-up videos
 ```
 
