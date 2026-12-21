@@ -1710,7 +1710,7 @@ class VariantTaylorP4Runner(TaylorPrimalP4Runner):
 
     @torch.no_grad()
     def _bare_host_surprisal(self, last_prev: torch.Tensor, target_ids: torch.Tensor, valid=None) -> torch.Tensor:
-        """G7-clean bare-host surprisal (-log p_host(tok_{t+1}) / 10).clamp(0, 2), chunked for low peak VRAM."""
+        """Aid-free bare-host surprisal (-log p_host(tok_{t+1}) / 10).clamp(0, 2), chunked for low peak VRAM."""
         orig_shape = target_ids.shape
         flat_h = last_prev.reshape(-1, last_prev.shape[-1])
         flat_t = target_ids.reshape(-1)

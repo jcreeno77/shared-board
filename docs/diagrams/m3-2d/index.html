@@ -19,7 +19,7 @@
 <svg id="fig" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid meet" role="img"
      aria-label="Diagram of the M3 architecture: two frozen Gemma 3 270M agents on the left and right, a shared state of three fixed-size boards in the middle. Each agent writes keys and values from layers 0, 7 and 14 through a gate into the boards, and reads its teammate's writes back through funnels that add straight into its hidden state before layers 0, 7, 14 and the word head."></svg>
 <script>
-// Facts: docs/diagrams/HOW-IT-WORKS.html and docs/results/. No other numbers.
+// Facts: docs/results/. No other numbers.
 const T = 8;                         // loop period in seconds; every motion is periodic in T
 const C = { A: '#e2652c', B: '#14877d', board: '#5a48d0', ink: '#1b1d22', muted: '#6b7180',
             line: '#c5cede', bar: '#eaeef6', barEdge: '#bcc7db', bg: '#f7f5f0' };
