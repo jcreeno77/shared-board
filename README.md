@@ -7,11 +7,11 @@ This repository accompanies our blog post [**Fluid Shared Memory for Agents**](h
 Everything here — both the original commutative MesaNet + Block-Taylor `SharedBoard` (`49.8 MB/depth` FP64) and the follow-up **`TokenSlotBank` (`v8.2` / `v8.3`, `10.52 MiB` BF16 total, `2.34M` params, 100% causal streaming)** that broke the large-`N` rank ceiling up to `N = 128..512` agents and unlocked autonomous single-stream multi-hop chaining — is open-sourced under the MIT license alongside standalone CPU demos, unit tests, split-evidence datasets, and full experiment reports.
 
 <p align="center">
-  <img src="docs/diagrams/slot-bank-2d/slot-bank-2d.png" alt="128 frozen Gemma agents streaming into a 10.52 MiB discrete slot bank with two-hop softmax retrieval and tag reset" width="900">
+  <img src="docs/diagrams/m3-2d/m3-2d.png" alt="Two frozen Gemma agents writing into and reading from one shared state" width="900">
 </p>
 
 <p align="center">
-  <img src="docs/diagrams/m3-2d/m3-2d.png" alt="Two frozen Gemma agents writing into and reading from one shared state" width="900">
+  <img src="docs/diagrams/slot-bank-2d/slot-bank-2d.png" alt="128 frozen Gemma agents streaming into a 10.52 MiB discrete slot bank with two-hop softmax retrieval and tag reset" width="900">
 </p>
 
 ## Key Empirical Results
@@ -20,6 +20,7 @@ Full tables and caveats live in [`docs/results/`](docs/results/) and [`docs/ENGI
 
 | Experiment | Metric | Result | Details |
 | --- | --- | --- | --- |
+| **`TokenSlotBank v3` (`Qwen2.5-Coder-3B`, 27.02 MiB FP16, ZCA whitening)** | Real-coding `SwarmCausalDAG` Stage-1 + zero-shot `hub_suite_v2` `pytest` Stage-2 (single-seed) | Stage-1 causal margin **PASS** (`+33.2 pp` val / `+37.7 pp` OOD, `9.87 GiB` VRAM), **but** rank bar MISS (`0.066`/`0.093` vs `0.15`), clean-negative abstention **FAIL** (`100%`/`92.9%` FP), and Stage-2 `pytest` **no lift** (`1/5` vs `1/5` zero/donor, `4/5` full prompt) | [Report 06](docs/results/06-qwen-coder-3b-real-coding-transfer.md) |
 | **`TokenSlotBank v8.2` (10.52 MiB BF16, 100% causal)** | 64-board open-vocab `N=128` + zero-shot `N=256/512` | **80.5%** STD / **83.6%** BUR at `N=128` (`0/128` zero/donor, 100% exact spelling); **67.6–74.9 ms** flat (`59.3×` faster than full context at `N=256`); **34.4%/31.2%** at `N=512` | [Report 05](docs/results/05-token-slot-bank-n128-to-n512.md) |
 | **`TokenSlotBank v8.3` (+29m multi-turn & code ft)** | Unbroken single-stream 2-hop + unseen codebase 2-hop (`N=4..128`) | **87.5%** flat bio single-stream (`0% → 87.5%`, tag cosine `0.98 → 0.02`); **100%** unseen codebase Hop-1 filenames & **68.8%–75.0%** single-stream 2-hop; **80.5%/82.8%** 64b `N=128` (`0/128` zero) | [Report 05](docs/results/05-token-slot-bank-n128-to-n512.md) |
 | **LoReFT + Null-Anchor Multipole (`u5000`)** | Held-out split-evidence passage TEST (14,325 eps) | **96.28%** remote / **92.76%** both-correct (`0.00%` empty, `0.25%` donor) | [Report 01](docs/results/01-loreft-null-anchor-test.md) |
@@ -101,16 +102,16 @@ uv run python scripts/eval_swap.py \
 
 ### 3. Open Research Problems to Pick Up
 
-[`docs/ENGINEERING_NOTES.md`](docs/ENGINEERING_NOTES.md) details both the walls `TokenSlotBank` broke (selective write gating via Fermi-Dirac waterfilling, scaling past `2,416` directions to `N = 128..512`, and autonomous single-stream tag reset) and what remains wide open:
-1. **Mounting `TokenSlotBank` onto real coding backbones:** Moving from frozen 270M Gemma to a 1.5B–7B coding host (`Qwen2.5-Coder`, `Gemma 3`, etc.) so agents author and verify multi-file patches graded by real test suites.
-2. **Deeper single-pass latent multi-hop:** Autonomous two-turn streaming already hits `68.8%–87.5%` at `N = 128`, while unconfounded single-pass latent chaining (without emitting the intermediate symbol) is at `12.5%–18.8%`.
-3. **Subword-boundary & real-repo temporal eviction:** Handling SentencePiece leading-space boundary mismatches and explicit stale-commit superseding on long-lived coding swarms.
+[`docs/ENGINEERING_NOTES.md`](docs/ENGINEERING_NOTES.md) details both the walls `TokenSlotBank` broke (selective write gating via Fermi-Dirac waterfilling, scaling past `2,416` directions to `N = 128..512`, and autonomous single-stream tag reset) and the wall we subsequently hit when transferring `TokenSlotBank v3` to `Qwen2.5-Coder-3B-Instruct` ([Report 06](docs/results/06-qwen-coder-3b-real-coding-transfer.md)). The real open problems are:
+1. **Behavioral and policy steering instead of verbatim proper-noun lookup:** Surprisal-gated `E[t+1]` slots excel at recalling rare nouns and symbols, but failed to transfer zero-shot to executable multi-file code patches (`1/5` tied with empty board). Replacing raw surface-token payloads with outcome-gated behavioral transition deltas (`h_after - h_before`) trained on action compatibility or fork-token distillation is the key open problem.
+2. **Hard zero-norm abstention on clean negatives:** `TokenSlotBank v3` failed to stay silent on `100%` of validation clean negatives (`17/17`). Adding a self-calibrated null sink (so unmatched queries inject exact zero) and episode-balanced negative weighting is required before any hidden-state board is safe in live swarms.
+3. **Deeper single-pass latent multi-hop:** Autonomous two-turn streaming already hits `68.8%–87.5%` at `N = 128`, while unconfounded single-pass latent chaining (without emitting the intermediate symbol) is at `12.5%–18.8%`.
 
 ## Repository Layout
 
 ```text
 src/shared_board/
-  token_slot_bank.py           # Causal streaming TokenSlotBank v8.2/v8.3 (10.52 MiB BF16, Fermi-Dirac gate, priority eviction, tag reset)
+  token_slot_bank.py           # Causal streaming TokenSlotBank v8.2/v8.3/v3 (dynamic depths, ZCA key whitening, Fermi-Dirac gate, priority eviction, tag reset)
   board.py                     # Standalone differentiable SharedBoard API (write, merge, solve, read)
   ridge_primitives.py          # Core FP64 dual/ridge primitives & ResidualProjection
   p4_realistic_runner.py       # Frozen Gemma multi-depth hook runner & smooth limiter
@@ -138,7 +139,7 @@ tests/
   test_p4_taylor_variants.py   # Multipole, null-anchor, LoReFT, singleton, and M3 multibeam tests
 docs/
   ENGINEERING_NOTES.md         # Resolved failure modes, M3 ridge walls, and how TokenSlotBank broke them
-  results/                     # Curated result tables for all five key experiments (01–05)
+  results/                     # Curated result tables for all six key experiments (01–06)
   diagrams/                    # Interactive explainers and 2D architecture diagrams (m3-2d, slot-bank-2d)
   assets/                      # Swap poster, contact sheet, and 1080p wrap-up videos
 ```

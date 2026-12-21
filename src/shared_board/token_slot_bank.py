@@ -80,6 +80,57 @@ def resolve_board_dtype(name: str) -> torch.dtype:
     return BOARD_DTYPE_MAP[key]
 
 
+def _apply_whiten(
+    x: torch.Tensor,
+    whiten_U: torch.Tensor | None,
+    whiten_scale: torch.Tensor | None,
+) -> torch.Tensor:
+    """Apply unsupervised low-rank ZCA damping: x - ((x @ U) * scale) @ U^T (exact identity when uncalibrated)."""
+    if whiten_U is None or whiten_scale is None or whiten_U.shape[-1] == 0:
+        return x
+    proj = torch.matmul(x, whiten_U)
+    return x - torch.matmul(proj * whiten_scale, whiten_U.transpose(0, 1))
+
+
+def _fit_lowrank_whiten(
+    sum_x: torch.Tensor,
+    sum_xx: torch.Tensor,
+    total_toks: int,
+    rank: int,
+    *,
+    whiten_eps: float = 1e-3,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Fit top-`rank` principal damping (U, scale) from FP64 streaming moments (zero noise amplification)."""
+    d_model = int(sum_x.shape[0])
+    r = min(max(int(rank), 0), d_model)
+    if r == 0 or total_toks < 2:
+        return (
+            torch.zeros((d_model, r), dtype=torch.float32),
+            torch.zeros((r,), dtype=torch.float32),
+        )
+    mu = sum_x / float(total_toks)
+    cov = (sum_xx / float(total_toks)) - torch.outer(mu, mu)
+    cov = 0.5 * (cov + cov.transpose(0, 1))
+    eigvals, eigvecs = torch.linalg.eigh(cov)
+    vals = eigvals.flip(0).clamp_min(0.0)
+    vecs = eigvecs.flip(1)
+    max_val = float(vals[0].item())
+    if max_val <= 1e-12:
+        return (
+            torch.zeros((d_model, r), dtype=torch.float32),
+            torch.zeros((r,), dtype=torch.float32),
+        )
+    eps_floor = max(float(whiten_eps), 1e-6) * max_val
+    tail_val = float(vals[r].item()) if r < d_model else 0.0
+    lambda_ref = max(tail_val, eps_floor)
+    eps = max(float(whiten_eps), 1e-6) * lambda_ref
+    top_vals = vals[:r]
+    top_vecs = vecs[:, :r]
+    ratio = ((lambda_ref + eps) / (top_vals + eps)).clamp(0.0, 1.0)
+    scale = torch.where(top_vals > lambda_ref, 1.0 - torch.sqrt(ratio), torch.zeros_like(top_vals))
+    return top_vecs.to(torch.float32), scale.to(torch.float32)
+
+
 def _gated_causal_scan(
     u_step: torch.Tensor,
     reset_logits: torch.Tensor,
@@ -289,29 +340,6 @@ class TokenBankState:
         return TokenBankState(num_K=new_K, num_V=new_V, occ=new_O)
 
 
-def merge_post_bg_onto_live(
-    st_live: TokenBankState,
-    post_bg: TokenBankState,
-    cum_evict: list[torch.Tensor | None],
-) -> TokenBankState:
-    """Attach detached post-wave background writes onto live autograd `st_live`, zeroing grad on evicted slots."""
-    bg_after_K, bg_after_V, bg_after_O, ev_masks = [], [], [], []
-    for i in range(len(st_live.occ)):
-        ev_i = cum_evict[i]
-        if ev_i is not None and bool(ev_i.any().item()):
-            keep_f = (~ev_i).to(torch.float32)
-            bg_after_K.append(post_bg.num_K[i].float() - st_live.num_K[i].detach().float() * keep_f[:, None, None])
-            bg_after_V.append(post_bg.num_V[i].float() - st_live.num_V[i].detach().float() * keep_f[:, None])
-            bg_after_O.append((post_bg.occ[i].float() - st_live.occ[i].detach().float() * keep_f).clamp_min(0.0))
-            ev_masks.append(ev_i)
-        else:
-            bg_after_K.append(post_bg.num_K[i].float() - st_live.num_K[i].detach().float())
-            bg_after_V.append(post_bg.num_V[i].float() - st_live.num_V[i].detach().float())
-            bg_after_O.append((post_bg.occ[i].float() - st_live.occ[i].detach().float()).clamp_min(0.0))
-            ev_masks.append(None)
-    return st_live.add_deltas(bg_after_K, bg_after_V, bg_after_O, evict_masks=ev_masks)
-
-
 class BidirectionalTokenContext(nn.Module):
     """Lightweight 1-layer zero-gated bidirectional self-attention over passage tokens.
 
@@ -348,6 +376,29 @@ class BidirectionalTokenContext(nn.Module):
         delta = torch.tanh(self.ctx_gate) * self.o_proj(out)
         delta = delta * valid_mask.unsqueeze(-1).to(delta.dtype)
         return last_norm + delta, delta
+
+
+def merge_post_bg_onto_live(
+    st_live: TokenBankState,
+    post_bg: TokenBankState,
+    cum_evict: list[torch.Tensor | None],
+) -> TokenBankState:
+    """Attach detached post-wave background writes onto live autograd `st_live`, zeroing grad on evicted slots."""
+    bg_after_K, bg_after_V, bg_after_O, ev_masks = [], [], [], []
+    for i in range(len(st_live.occ)):
+        ev_i = cum_evict[i]
+        if ev_i is not None and bool(ev_i.any().item()):
+            keep_f = (~ev_i).to(torch.float32)
+            bg_after_K.append(post_bg.num_K[i].float() - st_live.num_K[i].detach().float() * keep_f[:, None, None])
+            bg_after_V.append(post_bg.num_V[i].float() - st_live.num_V[i].detach().float() * keep_f[:, None])
+            bg_after_O.append((post_bg.occ[i].float() - st_live.occ[i].detach().float() * keep_f).clamp_min(0.0))
+            ev_masks.append(ev_i)
+        else:
+            bg_after_K.append(post_bg.num_K[i].float() - st_live.num_K[i].detach().float())
+            bg_after_V.append(post_bg.num_V[i].float() - st_live.num_V[i].detach().float())
+            bg_after_O.append((post_bg.occ[i].float() - st_live.occ[i].detach().float()).clamp_min(0.0))
+            ev_masks.append(None)
+    return st_live.add_deltas(bg_after_K, bg_after_V, bg_after_O, evict_masks=ev_masks)
 
 
 class TokenDepthBank(nn.Module):
@@ -430,6 +481,8 @@ class TokenDepthBank(nn.Module):
         surprisal: torch.Tensor,            # (B, L)          frozen-host NLL of ids[t+1] | ids[:t+1]
         valid_mask: torch.Tensor,           # (B, L) bool
         depth_mean: torch.Tensor | None = None,
+        whiten_U: torch.Tensor | None = None,
+        whiten_scale: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Compute [2 syntax, 1 self-indexed entity, 1 passage-tag] keys, values, and windowed mass-conserved gates."""
         B, L, _ = h_d.shape
@@ -439,6 +492,8 @@ class TokenDepthBank(nn.Module):
             dm = depth_mean.view(1, 1, -1)
             h_f = h_f - dm
             h_next_f = h_next_f - dm
+        h_f = _apply_whiten(h_f, whiten_U, whiten_scale)
+        h_next_f = _apply_whiten(h_next_f, whiten_U, whiten_scale)
         h_n = F.rms_norm(h_f, (self.d_model,), eps=1e-6)
         h_next_n = F.rms_norm(h_next_f, (self.d_model,), eps=1e-6)
 
@@ -446,11 +501,12 @@ class TokenDepthBank(nn.Module):
         k_ent = F.normalize(self.write_entity_key(h_next_n).view(B, L, 1, self.d_head), dim=-1, eps=1e-6)
         k_tag = passage_tags.to(device=h_d.device, dtype=torch.float32).view(B, 1, 1, self.d_head).expand(B, L, 1, self.d_head)
         k_w = torch.cat((k_loc, k_ent, k_tag), dim=2)  # (B, L, 4, d_head)
-        v_w = v_frozen if self.val_residual is None else (v_frozen + self.val_residual(ctx))
+        ctx_f = ctx.float()
+        v_w = v_frozen if self.val_residual is None else (v_frozen + self.val_residual(ctx_f))
 
         s_f = surprisal.float()
         s_scale = F.softplus(self.log_s_scale)
-        z = s_scale * s_f + (self.write_gate_ctx(ctx) + self.write_gate_h(h_n)).squeeze(-1)
+        z = s_scale * s_f + (self.write_gate_ctx(ctx_f) + self.write_gate_h(h_n)).squeeze(-1)
         surp_contrib = torch.where(
             valid_mask & (s_f > 1e-6),
             torch.sigmoid(s_f - self.water_level),
@@ -1389,6 +1445,8 @@ class TokenLandingReader(nn.Module):
         *,
         entity_key_mod: nn.Module,              # tied depth_banks[d].write_entity_key for symmetric Hop-1
         depth_mean: torch.Tensor | None = None,
+        whiten_U: torch.Tensor | None = None,
+        whiten_scale: torch.Tensor | None = None,
         u_prev_depth: torch.Tensor | None = None,  # (B, T, d_head) cumulative tag from earlier depths this step
         u_prev_time: torch.Tensor | None = None,   # (B, 1, d_head) cumulative tag at this landing from prior KV steps
         record_probe: bool = False,
@@ -1404,6 +1462,7 @@ class TokenLandingReader(nn.Module):
         D = self.d_head
         h_f = hidden.float()
         h_key_in = (h_f - depth_mean.view(1, 1, -1)) if depth_mean is not None else h_f
+        h_key_in = _apply_whiten(h_key_in, whiten_U, whiten_scale)
         h_n = F.rms_norm(h_key_in, (self.d_model,), eps=1e-6)
         h_gate_n = F.rms_norm(h_f, (self.d_model,), eps=1e-6)
 
@@ -1551,6 +1610,7 @@ class TokenSlotBank(nn.Module):
         r0_hop1: bool = False,
         r0_freeze_read: bool = True,
         r0_init_res_gate: float = 0.0,
+        whiten_rank: int = 0,
         seed: int = SEED,
     ) -> None:
         super().__init__()
@@ -1560,9 +1620,15 @@ class TokenSlotBank(nn.Module):
         self.d_key = n_heads * d_head
         self.d_val = d_val
         self.num_bank_slots = num_bank_slots
-        self.depths = tuple(depths)
+        self.depths = tuple(int(d) for d in depths)
+        if not self.depths or len(set(self.depths)) != len(self.depths):
+            raise ValueError(f"depths must be a non-empty sequence of unique layer indices, got {depths!r}")
         self.n_depths = len(self.depths)
-        self.landings = DEFAULT_LANDINGS
+        self.depth_landings: tuple[str, ...] = tuple(str(d) for d in self.depths)
+        self.landings: tuple[str, ...] = (*self.depth_landings, "post")
+        self.landing_to_depth: dict[str, int] = {str(d): i for i, d in enumerate(self.depths)} | {
+            "post": self.n_depths - 1
+        }
         self.enable_compaction = bool(enable_compaction)
         self.board_dtype_name = str(board_dtype).lower().strip()
         self.board_dtype = resolve_board_dtype(self.board_dtype_name)
@@ -1588,6 +1654,17 @@ class TokenSlotBank(nn.Module):
         # Optional fixed-buffer unsupervised corpus mean-centering per depth (zero until calibrated)
         self.register_buffer("depth_mean", torch.zeros((self.n_depths, d_model), dtype=torch.float32))
         self.register_buffer("post_mean", torch.zeros((d_model,), dtype=torch.float32))
+        self.whiten_rank = min(max(int(whiten_rank), 0), d_model)
+        if self.whiten_rank > 0:
+            self.register_buffer("depth_whiten_U", torch.zeros((self.n_depths, d_model, self.whiten_rank), dtype=torch.float32))
+            self.register_buffer("depth_whiten_scale", torch.zeros((self.n_depths, self.whiten_rank), dtype=torch.float32))
+            self.register_buffer("post_whiten_U", torch.zeros((d_model, self.whiten_rank), dtype=torch.float32))
+            self.register_buffer("post_whiten_scale", torch.zeros((self.whiten_rank,), dtype=torch.float32))
+        else:
+            self.register_buffer("depth_whiten_U", None)
+            self.register_buffer("depth_whiten_scale", None)
+            self.register_buffer("post_whiten_U", None)
+            self.register_buffer("post_whiten_scale", None)
 
         # Write value projection: frozen exact identity in v8.1 `id_lowrank` (zero vocabulary drift!)
         if self.value_mode == "id_lowrank":
@@ -1629,6 +1706,7 @@ class TokenSlotBank(nn.Module):
             )
             for _ in range(self.n_depths)
         ])
+        first_landing = self.depth_landings[0]
         self.readers = nn.ModuleDict({
             name: TokenLandingReader(
                 name=name,
@@ -1637,15 +1715,21 @@ class TokenSlotBank(nn.Module):
                 d_head=d_head,
                 d_val=d_val,
                 init_res_gate=(
-                    0.0 if (self.r0_freeze_read and name == "0")
-                    else (self.r0_init_res_gate if name == "0" else 0.30)
+                    0.0 if (self.r0_freeze_read and name == first_landing)
+                    else (self.r0_init_res_gate if name == first_landing else 0.30)
                 ),
                 use_tag_reset=self.use_tag_reset,
                 value_mode=self.value_mode,
                 val_rank=self.val_rank,
-                enable_hop1=(name in ("7", "14")) or (self.r0_hop1 and name == "0"),
-                has_prev_depth=(name == "14") or (name == "7" and self.r0_hop1),
-                freeze_read=(self.r0_freeze_read and name == "0"),
+                enable_hop1=(name in self.depth_landings[1:]) or (self.r0_hop1 and name == first_landing),
+                has_prev_depth=(
+                    name in self.depth_landings
+                    and (
+                        self.landing_to_depth[name] >= 2
+                        or (self.landing_to_depth[name] == 1 and self.r0_hop1)
+                    )
+                ),
+                freeze_read=(self.r0_freeze_read and name == first_landing),
             )
             for name in self.landings
         })
@@ -1656,6 +1740,23 @@ class TokenSlotBank(nn.Module):
 
     def _device(self) -> torch.device:
         return self.seed_K.device
+
+    def sync_whiten_buffers_from_state_dict(self, state_dict: dict[str, torch.Tensor]) -> int:
+        """Align optional ZCA whitening buffers with `state_dict` before strict checkpoint loading."""
+        device = self._device()
+        u_ckpt = state_dict.get("depth_whiten_U")
+        if u_ckpt is not None and u_ckpt.ndim == 3 and u_ckpt.shape[-1] > 0:
+            r = int(u_ckpt.shape[-1])
+            self.whiten_rank = r
+            self.register_buffer("depth_whiten_U", torch.zeros((self.n_depths, self.d_model, r), dtype=torch.float32, device=device))
+            self.register_buffer("depth_whiten_scale", torch.zeros((self.n_depths, r), dtype=torch.float32, device=device))
+            self.register_buffer("post_whiten_U", torch.zeros((self.d_model, r), dtype=torch.float32, device=device))
+            self.register_buffer("post_whiten_scale", torch.zeros((r,), dtype=torch.float32, device=device))
+            return r
+        self.whiten_rank = 0
+        for attr in ("depth_whiten_U", "depth_whiten_scale", "post_whiten_U", "post_whiten_scale"):
+            self.register_buffer(attr, None)
+        return 0
 
     @torch.no_grad()
     def set_water_level(self, water_level: float) -> None:
@@ -1669,7 +1770,7 @@ class TokenSlotBank(nn.Module):
         """Align step-0 reader keys (and legacy read_expand with W_val^T when present)."""
         w_val = self.write_val_proj.weight if self.write_val_proj is not None else None
         for name in self.landings:
-            d_idx = LANDING_TO_DEPTH[name]
+            d_idx = self.landing_to_depth[name]
             self.readers[name].init_aligned(
                 self.depth_banks[d_idx].write_key,
                 w_val,
@@ -1682,11 +1783,19 @@ class TokenSlotBank(nn.Module):
         token_ids_list: list[list[int]],
         *,
         batch_size: int = 16,
-    ) -> dict[str, list[float]]:
-        """Unsupervised one-time mean-centering calibration across unlabelled passages (zero labels)."""
+        whiten_eps: float = 1e-3,
+    ) -> dict[str, Any]:
+        """Unsupervised one-time mean-centering (and optional low-rank ZCA whitening) across unlabelled passages."""
         device = self._device()
         sum_h = [torch.zeros((self.d_model,), dtype=torch.float64) for _ in range(self.n_depths)]
         sum_post = torch.zeros((self.d_model,), dtype=torch.float64)
+        do_whiten = self.whiten_rank > 0
+        sum_hh = (
+            [torch.zeros((self.d_model, self.d_model), dtype=torch.float64) for _ in range(self.n_depths)]
+            if do_whiten
+            else None
+        )
+        sum_pp = torch.zeros((self.d_model, self.d_model), dtype=torch.float64) if do_whiten else None
         total_toks = 0
 
         for s in range(0, len(token_ids_list), batch_size):
@@ -1697,19 +1806,43 @@ class TokenSlotBank(nn.Module):
             if n_v == 0:
                 continue
             for d_i in range(self.n_depths):
-                sum_h[d_i] += cap["hidden"][d_i][vm].float().sum(dim=0).detach().cpu().double()
-            sum_post += cap["last_raw"][vm].float().sum(dim=0).detach().cpu().double()
+                x_d = cap["hidden"][d_i][vm].float().detach().cpu().double()
+                sum_h[d_i] += x_d.sum(dim=0)
+                if sum_hh is not None:
+                    sum_hh[d_i] += torch.matmul(x_d.transpose(0, 1), x_d)
+            x_p = cap["last_raw"][vm].float().detach().cpu().double()
+            sum_post += x_p.sum(dim=0)
+            if sum_pp is not None:
+                sum_pp += torch.matmul(x_p.transpose(0, 1), x_p)
             total_toks += n_v
 
+        whiten_active_modes: list[int] = []
         if total_toks > 0:
             for d_i in range(self.n_depths):
                 self.depth_mean[d_i].copy_((sum_h[d_i] / float(total_toks)).to(device=device, dtype=torch.float32))
+                if do_whiten and sum_hh is not None and self.depth_whiten_U is not None and self.depth_whiten_scale is not None:
+                    u_d, sc_d = _fit_lowrank_whiten(
+                        sum_h[d_i], sum_hh[d_i], total_toks, self.whiten_rank, whiten_eps=whiten_eps
+                    )
+                    self.depth_whiten_U[d_i].copy_(u_d.to(device=device, dtype=torch.float32))
+                    self.depth_whiten_scale[d_i].copy_(sc_d.to(device=device, dtype=torch.float32))
+                    whiten_active_modes.append(int((sc_d > 1e-4).sum().item()))
             self.post_mean.copy_((sum_post / float(total_toks)).to(device=device, dtype=torch.float32))
-        return {
+            if do_whiten and sum_pp is not None and self.post_whiten_U is not None and self.post_whiten_scale is not None:
+                u_p, sc_p = _fit_lowrank_whiten(
+                    sum_post, sum_pp, total_toks, self.whiten_rank, whiten_eps=whiten_eps
+                )
+                self.post_whiten_U.copy_(u_p.to(device=device, dtype=torch.float32))
+                self.post_whiten_scale.copy_(sc_p.to(device=device, dtype=torch.float32))
+        info: dict[str, Any] = {
             "total_tokens": total_toks,
             "depth_mean_norms": [round(float(self.depth_mean[d_i].norm().item()), 3) for d_i in range(self.n_depths)],
             "post_mean_norm": round(float(self.post_mean.norm().item()), 3),
         }
+        if do_whiten:
+            info["whiten_rank"] = self.whiten_rank
+            info["whiten_active_modes"] = whiten_active_modes
+        return info
 
     def empty_state(self, device: torch.device, *, track_pairs: bool = False) -> TokenBankState:
         slot_pairs = (
@@ -1908,11 +2041,14 @@ class TokenSlotBank(nn.Module):
         valid_mask = cap["valid_mask"]
         surprisal = cap["surprisal"]
         passage_tags = cap["passage_tags"]
-        ctx = cap["last"] if self.bidir_ctx is None else self.bidir_ctx(cap["last"], valid_mask)[0]
+        last_f = cap["last"].float()
+        ctx = last_f if self.bidir_ctx is None else self.bidir_ctx(last_f, valid_mask)[0]
         v_norm = F.rms_norm(cap["frozen_next"].float(), (self.d_model,), eps=1e-6)
         v_frozen = v_norm if self.write_val_proj is None else self.write_val_proj(v_norm)
         ks, vs, gs, masses = [], [], [], []
         for d_i in range(self.n_depths):
+            w_u = self.depth_whiten_U[d_i] if self.depth_whiten_U is not None else None
+            w_s = self.depth_whiten_scale[d_i] if self.depth_whiten_scale is not None else None
             k_w, v_w, g_w, mass = self.depth_banks[d_i].project_tokens(
                 cap["hidden"][d_i],
                 cap["hidden_next"][d_i],
@@ -1922,6 +2058,8 @@ class TokenSlotBank(nn.Module):
                 surprisal,
                 valid_mask,
                 depth_mean=self.depth_mean[d_i],
+                whiten_U=w_u,
+                whiten_scale=w_s,
             )
             ks.append(k_w)
             vs.append(v_w)
@@ -2209,11 +2347,12 @@ class TokenSlotBank(nn.Module):
     ):
         """Attach 4 landing hooks (pre layers `self.depths` and post `host.model.norm`)."""
         prepared = self.prepare_batched_kv(states, compact_slice=record_probe)
+        first_landing = self.depth_landings[0]
         probe_out: dict[str, Any] = {
             "null_masses": {name: [] for name in self.landings},
             "last_probs": {name: None for name in self.landings},
             "last_u_hat": {name: None for name in self.landings},
-            "occ_indices": {name: prepared[LANDING_TO_DEPTH[name]][4] for name in self.landings},
+            "occ_indices": {name: prepared[self.landing_to_depth[name]][4] for name in self.landings},
         }
         handles = []
         # Cross-depth & KV-cache-consistent causal tag accumulators (exact single-pass == KV-cached decode parity)
@@ -2221,14 +2360,16 @@ class TokenSlotBank(nn.Module):
         u_layer_hist: dict[str, torch.Tensor | None] = {name: None for name in self.landings}
 
         def _make_pre_hook(name: str):
-            d_i = LANDING_TO_DEPTH[name]
+            d_i = self.landing_to_depth[name]
             K_b, V_b, O_b, valid_m, _ = prepared[d_i]
             reader = self.readers[name]
             d_mean = self.depth_mean[d_i]
+            d_wu = self.depth_whiten_U[d_i] if self.depth_whiten_U is not None else None
+            d_ws = self.depth_whiten_scale[d_i] if self.depth_whiten_scale is not None else None
             ent_mod = self.depth_banks[d_i].write_entity_key
 
             def _pre(_mod, args, kwargs):
-                if name == "0":
+                if name == first_landing:
                     u_cross_depth[0] = None
                 if K_b is None:
                     return None
@@ -2236,7 +2377,8 @@ class TokenSlotBank(nn.Module):
                     h_new, nm, lp, u_out, u_t_next, lu = reader.read_batched(
                         args[0], K_b, V_b, O_b, valid_m,
                         entity_key_mod=ent_mod,
-                        depth_mean=d_mean, u_prev_depth=u_cross_depth[0], u_prev_time=u_layer_hist[name],
+                        depth_mean=d_mean, whiten_U=d_wu, whiten_scale=d_ws,
+                        u_prev_depth=u_cross_depth[0], u_prev_time=u_layer_hist[name],
                         record_probe=record_probe,
                     )
                     u_cross_depth[0] = u_out
@@ -2251,7 +2393,8 @@ class TokenSlotBank(nn.Module):
                 h_new, nm, lp, u_out, u_t_next, lu = reader.read_batched(
                     kwargs["hidden_states"], K_b, V_b, O_b, valid_m,
                     entity_key_mod=ent_mod,
-                    depth_mean=d_mean, u_prev_depth=u_cross_depth[0], u_prev_time=u_layer_hist[name],
+                    depth_mean=d_mean, whiten_U=d_wu, whiten_scale=d_ws,
+                    u_prev_depth=u_cross_depth[0], u_prev_time=u_layer_hist[name],
                     record_probe=record_probe,
                 )
                 u_cross_depth[0] = u_out
@@ -2267,10 +2410,12 @@ class TokenSlotBank(nn.Module):
             return _pre
 
         def _make_post_hook(name: str):
-            d_i = LANDING_TO_DEPTH[name]
+            d_i = self.landing_to_depth[name]
             K_b, V_b, O_b, valid_m, _ = prepared[d_i]
             reader = self.readers[name]
             p_mean = self.post_mean
+            p_wu = self.post_whiten_U
+            p_ws = self.post_whiten_scale
             ent_mod = self.depth_banks[d_i].write_entity_key
 
             def _post(_mod, _inp, out):
@@ -2279,7 +2424,8 @@ class TokenSlotBank(nn.Module):
                 h_new, nm, lp, u_out, u_t_next, lu = reader.read_batched(
                     out, K_b, V_b, O_b, valid_m,
                     entity_key_mod=ent_mod,
-                    depth_mean=p_mean, u_prev_depth=u_cross_depth[0], u_prev_time=u_layer_hist[name],
+                    depth_mean=p_mean, whiten_U=p_wu, whiten_scale=p_ws,
+                    u_prev_depth=u_cross_depth[0], u_prev_time=u_layer_hist[name],
                     record_probe=record_probe,
                 )
                 u_cross_depth[0] = u_out
@@ -2294,7 +2440,7 @@ class TokenSlotBank(nn.Module):
 
             return _post
 
-        for l_idx, name in zip(self.depths, ("0", "7", "14"), strict=True):
+        for l_idx, name in zip(self.depths, self.depth_landings, strict=True):
             handles.append(host.model.layers[l_idx].register_forward_pre_hook(_make_pre_hook(name), with_kwargs=True))
         handles.append(host.model.norm.register_forward_hook(_make_post_hook("post")))
 
@@ -2311,6 +2457,8 @@ class TokenSlotBank(nn.Module):
         req_tgts: list[torch.Tensor],
         req_pos: list[torch.Tensor],
         states: list[TokenBankState],
+        *,
+        reduction: str = "example_mean",
     ) -> tuple[torch.Tensor, float, float]:
         """Compute pure answer next-token CE, plus separate Token-0 CE and Token-1+ CE diagnostics."""
         device = self._device()
@@ -2364,7 +2512,13 @@ class TokenSlotBank(nn.Module):
             off += L_a
         mean_t0 = sum(t0_vals) / max(len(t0_vals), 1)
         mean_tr = sum(trest_vals) / max(len(trest_vals), 1)
-        return torch.stack(losses).mean(), mean_t0, mean_tr
+        if reduction == "token_mean":
+            loss_out = flat_ce.mean()
+        elif reduction == "example_mean":
+            loss_out = torch.stack(losses).mean()
+        else:
+            raise ValueError(f"Unsupported reduction: {reduction!r}")
+        return loss_out, mean_t0, mean_tr
 
     @torch.no_grad()
     def greedy_decode(

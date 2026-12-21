@@ -792,6 +792,93 @@ def test_v8_2_r0_isolated_from_hop1_and_zero_gated() -> None:
     assert u_out_u is None and lu_u is not None and lu_u.abs().max().item() == 0.0
 
 
+def test_dynamic_depths_qwen2_d1536_fp16_host_and_kv_parity() -> None:
+    """Verify dynamic depths (0, 14, 24), d_model=1536, fp16 board (~21.02 MiB at M=2048),
+    FP16 frozen host + FP32 trainable params gradient flow, exact 0.0 empty-board parity,
+    and exact single-pass == KV-cached decode parity."""
+    torch.manual_seed(25)
+    # 1) Full-size board byte budget check at M=2048, d_model=d_val=1536, fp16, depths=(0, 14, 24)
+    bank_full = TokenSlotBank(
+        d_model=1536, n_heads=4, d_head=64, d_val=1536, num_bank_slots=2048,
+        depths=(0, 14, 24), board_dtype="fp16", value_mode="id_lowrank", val_rank=64,
+        r0_hop1=False, r0_freeze_read=True, use_bidir_ctx=False,
+        waterfill_window=128, overflow_mode="priority_evict", use_tag_reset=True,
+    )
+    assert bank_full.landings == ("0", "14", "24", "post")
+    assert bank_full.landing_to_depth == {"0": 0, "14": 1, "24": 2, "post": 2}
+    assert bank_full.readers["0"].enable_hop1 is False and bank_full.readers["0"].freeze_read is True
+    assert bank_full.readers["14"].enable_hop1 is True and bank_full.readers["14"].depth_keep_logit is None
+    assert bank_full.readers["24"].enable_hop1 is True and bank_full.readers["24"].depth_keep_logit is not None
+    assert bank_full.readers["post"].enable_hop1 is False
+    board_mib = bank_full.empty_state(torch.device("cpu")).nbytes() / (1024 * 1024)
+    assert 20.9 <= board_mib <= 21.1, f"expected ~21.02 MiB board at M=2048 d_val=1536 fp16, got {board_mib:.2f} MiB"
+    del bank_full
+
+    # 2) Functional test on 28-layer d_model=1536 FP16 frozen host + FP32 TokenSlotBank
+    host = _MockHost(vocab=128, d_model=1536, n_layers=28).eval().to(torch.float16)
+    for p in host.parameters():
+        p.requires_grad_(False)
+    bank = TokenSlotBank(
+        d_model=1536, n_heads=4, d_head=64, d_val=1536, num_bank_slots=64,
+        depths=(0, 14, 24), board_dtype="fp16", value_mode="id_lowrank", val_rank=64,
+        r0_hop1=False, r0_freeze_read=True, use_bidir_ctx=False,
+        waterfill_window=128, overflow_mode="priority_evict", use_tag_reset=True,
+    )
+    assert all(p.dtype == torch.float32 for p in bank.parameters())
+
+    # Exact 0.0 empty-board parity on FP16 host
+    empty = bank.empty_state(torch.device("cpu"))
+    inp = torch.randint(1, 100, (2, 8))
+    with torch.no_grad():
+        base_logits = host(input_ids=inp).logits
+        with bank.attach_reader_hooks(host, [empty, empty], record_probe=True) as pr:
+            hook_logits = host(input_ids=inp).logits
+    assert (base_logits - hook_logits).abs().max().item() == 0.0
+    assert set(pr["null_masses"].keys()) == {"0", "14", "24", "post"}
+
+    # Capture + write + FP32 gradient flow through FP16 frozen host
+    passages = [[1, 5, 9, 12, 15, 20, 25], [1, 7, 11, 14, 18, 22, 29]]
+    cap = bank.capture_passage_tokens(host, passages)
+    st, _, _, _, _ = bank.apply_wave(bank.empty_state(torch.device("cpu")), cap)
+    assert st.num_K[1].dtype == torch.float16 and st.num_V[1].dtype == torch.float16 and st.occ[1].dtype == torch.float32
+
+    req_inps = [torch.tensor([1, 5, 9, 12, 15, 20], dtype=torch.long)]
+    req_tgts = [torch.tensor([25, 30], dtype=torch.long)]
+    req_pos = [torch.tensor([4, 5], dtype=torch.long)]
+    loss, t0, tr = bank.batch_answer_loss(host, req_inps, req_tgts, req_pos, [st])
+    assert torch.isfinite(loss) and t0 > 0.0 and tr > 0.0
+    loss.backward()
+    grad_params = [n for n, p in bank.named_parameters() if p.requires_grad and p.grad is not None and p.grad.abs().sum().item() > 0.0]
+    assert any("readers.14" in n for n in grad_params), f"missing grad on reader 14: {grad_params[:10]}"
+    assert any("readers.24" in n for n in grad_params), f"missing grad on reader 24: {grad_params[:10]}"
+    assert any("readers.post" in n for n in grad_params), f"missing grad on reader post: {grad_params[:10]}"
+    assert any("depth_banks.1" in n or "depth_banks.2" in n for n in grad_params), "missing grad on write banks"
+    for n, p in bank.named_parameters():
+        if p.grad is not None:
+            assert torch.isfinite(p.grad).all(), f"non-finite grad in {n}"
+
+    # Exact single-pass == KV-cached decode parity on (0, 14, 24) (FP32 host for tight 1e-5 check)
+    host32 = _MockHost(vocab=128, d_model=64, n_layers=28).eval()
+    bank32 = TokenSlotBank(
+        d_model=64, n_heads=4, d_head=16, d_val=64, num_bank_slots=64,
+        depths=(0, 14, 24), board_dtype="fp16", value_mode="id_lowrank", val_rank=16,
+        r0_hop1=False, r0_freeze_read=True, use_tag_reset=True,
+    )
+    cap32 = bank32.capture_passage_tokens(host32, passages)
+    st32, _, _, _, _ = bank32.apply_wave(bank32.empty_state(torch.device("cpu")), cap32)
+    seq = torch.tensor([[1, 5, 9, 12, 15, 20, 25, 30]], dtype=torch.long)
+    with torch.no_grad():
+        with bank32.attach_reader_hooks(host32, [st32], record_probe=False):
+            logits_full = host32(input_ids=seq, use_cache=False).logits[:, -1, :]
+        with bank32.attach_reader_hooks(host32, [st32], record_probe=False):
+            o1 = host32(input_ids=seq[:, :5], use_cache=True)
+            o2 = host32(input_ids=seq[:, 5:6], past_key_values=o1.past_key_values, use_cache=True)
+            o3 = host32(input_ids=seq[:, 6:7], past_key_values=o2.past_key_values, use_cache=True)
+            logits_kv = host32(input_ids=seq[:, 7:8], past_key_values=o3.past_key_values, use_cache=True).logits[:, -1, :]
+    diff = (logits_full - logits_kv).abs().max().item()
+    assert diff < 1e-5, f"Dynamic-depth (0,14,24) KV-cached decode diverged from single-pass: max diff={diff}"
+
+
 if __name__ == "__main__":
     test_empty_board_exact_parity_with_calibrated_means()
     test_mean_centering_lifts_anisotropic_rank()
@@ -812,4 +899,5 @@ if __name__ == "__main__":
     test_v8_priority_evict_non_destructive_and_loo_grad_safety()
     test_v8_gated_tag_reset_kv_parity_and_multihop_switch()
     test_v8_2_r0_isolated_from_hop1_and_zero_gated()
-    print("ALL_19_TOKEN_SLOT_BANK_TESTS_PASSED")
+    test_dynamic_depths_qwen2_d1536_fp16_host_and_kv_parity()
+    print("ALL_20_TOKEN_SLOT_BANK_TESTS_PASSED")
